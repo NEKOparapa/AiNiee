@@ -18,14 +18,24 @@ if __name__ == "__main__":
             print(json.dumps(result))
     elif sys.argv[1:] == ["--check-pdf-runtime"]:
         from importlib.metadata import version
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
 
         if sys.stdout is not None:
             print(f"Checking PDF runtime with BabelDOC {version('babeldoc')}", flush=True)
-        # Import the same adapter used by real PDF requests and the native
-        # modules that BabelDOC otherwise defers until a document is opened.
+        # Load the application's PDF adapter and the layout model's dependencies.
         from Backend.infrastructure.files.accessors.babeldoc_pdf_accessor import BabeldocPdfAccessor
-        from babeldoc._rust_il import MDocument
         from babeldoc.docvision.doclayout import OnnxModel
+        from babeldoc._rust_il import parse_prepared_pdf
+        import pymupdf
+
+        with TemporaryDirectory(prefix="ainiee pdf check ") as working:
+            sample = Path(working) / "sample.pdf"
+            with pymupdf.open() as pdf:
+                pdf.new_page().insert_text((72, 72), "AiNiee PDF check")
+                pdf.save(sample)
+            if parse_prepared_pdf(str(sample)).page_count != 1:
+                raise RuntimeError("BabelDOC could not parse the one-page PDF sample")
     else:
         from Backend.__main__ import main
         main()
