@@ -28,9 +28,13 @@
     "重命名表": {"简中": "重命名表", "繁中": "重新命名表格", "English": "Rename table"},
     "删除表": {"简中": "删除表", "繁中": "刪除表格", "English": "Delete table"},
     "清空当前表": {"简中": "清空当前表", "繁中": "清空目前表格", "English": "Clear current table"},
-    "暂无表格，请新建或导入一张表。": {
-      "简中": "暂无表格，请新建或导入一张表。", "繁中": "尚無表格，請新增或匯入一張表。",
-      "English": "No tables yet. Create or import a table."
+    "暂无表格，可新建表或拖入 JSON、XLSX 文件。": {
+      "简中": "暂无表格，可新建表或拖入 JSON、XLSX 文件。", "繁中": "尚無表格，可新增表格或拖入 JSON、XLSX 檔案。",
+      "English": "No tables yet. Create a table or drop JSON or XLSX files here."
+    },
+    "选择文件，或将 JSON、XLSX 文件拖到此页面。": {
+      "简中": "选择文件，或将 JSON、XLSX 文件拖到此页面。", "繁中": "選擇檔案，或將 JSON、XLSX 檔案拖到此頁面。",
+      "English": "Choose a file or drop JSON or XLSX files onto this page."
     },
     "请先新建或选择一张表。": {
       "简中": "请先新建或选择一张表。", "繁中": "請先新增或選擇一張表。",

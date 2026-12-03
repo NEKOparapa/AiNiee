@@ -1,10 +1,11 @@
 import copy
+import os
 import re
 from pathlib import Path
 
 import pandas
 import rapidjson as json
-from PyQt5.QtCore import Qt, QSize, QTimer
+from PyQt5.QtCore import QEvent, Qt, QSize, QTimer
 from PyQt5.QtGui import QColor, QIcon, QPainter, QPixmap
 from PyQt5.QtWidgets import QApplication, QAbstractItemDelegate, QAbstractItemView, QHBoxLayout, QVBoxLayout, QWidget
 from qfluentwidgets import (
@@ -126,7 +127,7 @@ class MultiTablePageMixin:
         tab_layout.addWidget(self.new_table_button)
         tab_layout.addStretch()
         parent.addWidget(tab_row)
-        self.empty_table_label = BodyLabel(self.tra("暂无表格，请新建或导入一张表。"), self)
+        self.empty_table_label = BodyLabel(self.tra("暂无表格，可新建表或拖入 JSON、XLSX 文件。"), self)
 
     def _create_search_toolbar(self):
         toolbar = QWidget(self)
@@ -227,6 +228,9 @@ class MultiTablePageMixin:
         return QIcon(pixmap)
 
     def _finish_multi_table_setup(self):
+        self.setAcceptDrops(True)
+        self.search_input.installEventFilter(self)
+        self.table.viewport().installEventFilter(self)
         self._empty_table_space = QWidget(self)
         empty_layout = QVBoxLayout(self._empty_table_space)
         empty_layout.addStretch(1)
@@ -636,12 +640,73 @@ class MultiTablePageMixin:
 
     def _create_import_button(self):
         button = DropDownPushButton(FluentIcon.DOWNLOAD, self.tra("导入"), self)
-        button.setToolTip(self.tra("导入"))
-        menu = RoundMenu(parent=button)
-        menu.addAction(Action(self.tra("导入为新表"), triggered=self.import_data))
-        menu.addAction(Action(self.tra("导入到当前表"), triggered=self.import_into_current_table))
-        button.setMenu(menu)
+        button.setToolTip(self.tra("选择文件，或将 JSON、XLSX 文件拖到此页面。"))
+        button.setMenu(self._create_import_menu(button, self.import_data, self.import_into_current_table))
         return button
+
+    def _create_import_menu(self, parent, import_as_new, import_into_current):
+        menu = RoundMenu(parent=parent)
+        menu.addAction(Action(self.tra("导入为新表"), triggered=import_as_new))
+        menu.addAction(Action(self.tra("导入到当前表"), triggered=import_into_current))
+        return menu
+
+    def eventFilter(self, widget, event):
+        # Cell editors are created on demand. Let file drops reach the page
+        # even when the drag source also supplies a plain-text file path.
+        if event.type() == QEvent.ChildPolished and isinstance(event.child(), LineEdit):
+            event.child().installEventFilter(self)
+        elif event.type() == QEvent.DragEnter and any(url.isLocalFile() for url in event.mimeData().urls()):
+            event.ignore()
+            return True
+        return super().eventFilter(widget, event)
+
+    @staticmethod
+    def _dropped_table_paths(event):
+        if not (event.possibleActions() & Qt.CopyAction):
+            return []
+        paths = []
+        for url in event.mimeData().urls():
+            if not url.isLocalFile():
+                return []
+            path = Path(url.toLocalFile())
+            if path.suffix.lower() not in (".json", ".xlsx") or not os.path.isfile(path):
+                return []
+            paths.append(path)
+        return paths
+
+    def dragEnterEvent(self, event):
+        if self._dropped_table_paths(event):
+            event.setDropAction(Qt.CopyAction)
+            event.accept()
+        else:
+            event.ignore()
+
+    def dropEvent(self, event):
+        paths = self._dropped_table_paths(event)
+        if not paths:
+            event.ignore()
+            return
+        event.setDropAction(Qt.CopyAction)
+        event.accept()
+        position = self.mapToGlobal(event.pos())
+        QTimer.singleShot(0, lambda: self._show_drop_import(paths, position))
+
+    def _show_drop_import(self, paths, position):
+        def import_files(as_new):
+            for path in paths:
+                self._import_table_file(as_new, path)
+
+        if self._current_table() is None:
+            import_files(True)
+            return
+
+        def queue_import(as_new):
+            # Finish closing the drop menu before a bundle opens its modal selector.
+            QTimer.singleShot(0, lambda: import_files(as_new))
+
+        menu = self._create_import_menu(self, lambda: queue_import(True), lambda: queue_import(False))
+        menu.setAttribute(Qt.WA_DeleteOnClose)
+        menu.exec(position)
 
     def import_data(self):
         self._import_table_file(as_new=True)
@@ -649,13 +714,14 @@ class MultiTablePageMixin:
     def import_into_current_table(self):
         self._import_table_file(as_new=False)
 
-    def _import_table_file(self, as_new):
+    def _import_table_file(self, as_new, path=None):
         if not as_new and self._current_table() is None:
             self.warning_toast(self.tra("提示"), self.tra("请先新建或选择一张表。"))
             return
-        path, _ = get_open_file_name(self, self.tra("选择文件"), "", "JSON 文件 (*.json);;XLSX 文件 (*.xlsx)")
-        if not path:
-            return
+        if path is None:
+            path, _ = get_open_file_name(self, self.tra("选择文件"), "", "JSON 文件 (*.json);;XLSX 文件 (*.xlsx)")
+            if not path:
+                return
         try:
             tables = PublicTableFileHelper.load_bundle(path, self.TABLE_KIND, self.KEYS)
             if tables is not None:
