@@ -16,6 +16,16 @@ if __name__ == "__main__":
             sys.exit(1)
         if sys.stdout is not None:
             print(json.dumps(result))
+    elif sys.argv[1:] == ["--check-language-detector"]:
+        from Backend.infrastructure.files.readers.reader_util import close_lang_detector, get_lang_detector
+
+        detector = get_lang_detector()
+        try:
+            result = detector.detect("This sentence is written in English.")
+            if not result.detections or result.detections[0].language_code != "en":
+                raise RuntimeError(f"Unexpected MediaPipe language detection result: {result}")
+        finally:
+            close_lang_detector()
     elif sys.argv[1:] == ["--check-pdf-runtime"]:
         from importlib.metadata import version
         from pathlib import Path

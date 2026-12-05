@@ -1,3 +1,5 @@
 # 无依赖安装 pip install --no-deps
-mediapipe==0.10.14
+# 0.10.21 provides Python 3.12 wheels for Windows x64 and both Mac architectures.
+# Its metadata pins NumPy <2. The release check exercises Tasks text detection with the backend's NumPy 2.
+mediapipe==0.10.21
 BabelDOC==0.8.1

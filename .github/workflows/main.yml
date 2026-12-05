@@ -58,7 +58,9 @@ jobs:
         run: python Tools/ffmpeg_bundle.py
 
       - name: Install Requirements
+        shell: pwsh
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           python -m pip install --upgrade pip
           python -m pip install --upgrade setuptools
           python -m pip install -r requirements-frontend.txt -r requirements-backend.txt "pyinstaller>=6.21.0"

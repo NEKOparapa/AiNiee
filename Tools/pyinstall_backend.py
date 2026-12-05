@@ -51,7 +51,7 @@ def check_release(destination):
     executable = (destination / "Contents" / "MacOS" / "AiNieeBackend" if sys.platform == "darwin"
                   else destination / "AiNieeBackend.exe")
     with TemporaryDirectory(prefix="ainiee release check ") as working:
-        for check in ("--check-media-tools", "--check-pdf-runtime"):
+        for check in ("--check-media-tools", "--check-pdf-runtime", "--check-language-detector"):
             subprocess.run([str(executable.resolve()), check], cwd=working,
                            env={**os.environ, "PATH": ""}, check=True, timeout=120,
                            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
