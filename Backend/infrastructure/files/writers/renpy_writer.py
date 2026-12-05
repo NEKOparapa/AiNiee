@@ -15,6 +15,8 @@ class RenpyWriter(BaseTranslatedWriter):
     """
     Ren'Py 翻译文件写入器。
     """
+    NAME_BRACKETS = {"[": "]", "【": "】", "［": "］"}
+
     def __init__(self, output_config: OutputConfig):
         super().__init__(output_config)
 
@@ -97,22 +99,22 @@ class RenpyWriter(BaseTranslatedWriter):
             pos += 1
         return -1
 
-    def _extract_name_variables(self, name: str) -> Counter[str] | None:
+    def _interpolation_counts(self, text: str) -> Counter[str] | None:
         """统计完整变量（包括格式标记）；括号未闭合时返回 None。"""
         variables = Counter()
         pos = 0
-        while pos < len(name):
-            if name[pos] != "[":
+        while pos < len(text):
+            if text[pos] != "[":
                 pos += 1
                 continue
             # Ren'Py 用 [[ 表示字面的左方括号，不是变量。
-            if name.startswith("[[", pos):
+            if text.startswith("[[", pos):
                 pos += 2
                 continue
-            end_pos = self._find_interpolation_end(name, pos)
+            end_pos = self._find_interpolation_end(text, pos)
             if end_pos == -1:
                 return None
-            variables[name[pos:end_pos + 1]] += 1
+            variables[text[pos:end_pos + 1]] += 1
             pos = end_pos + 1
         return variables
 
@@ -120,11 +122,11 @@ class RenpyWriter(BaseTranslatedWriter):
         self, text: str, original_name: str | None = None,
     ) -> tuple[str | None, str]:
         """
-        从翻译文本开头分离人名与正文，只处理开头的 [人名] 或 【人名】。
+        从翻译文本开头分离 [人名]、【人名】或［人名］与正文。
         跳过人名中的完整变量，匹配外层括号，并去除正文开头的一个空格。
         """
         opener = text[:1]
-        closer = {"[": "]", "【": "】"}.get(opener)
+        closer = self.NAME_BRACKETS.get(opener)
         if closer is None:
             return None, text
 
@@ -154,6 +156,21 @@ class RenpyWriter(BaseTranslatedWriter):
                     break
             pos += 1
         return None, text
+
+    def _dialogue_with_leading_token(self, name: str, text: str, source_dialogue: str) -> str | None:
+        """译文省略人名时，保留移到句首的正文变量或原有的全角标记。"""
+        prefix = text[:len(name) + 2]
+        remainder = text[len(prefix):]
+        if prefix.startswith("［") and source_dialogue.count(prefix) > remainder.count(prefix):
+            return text
+        variable = f"[{name}]"
+        if text.startswith(("[", "［")) and variable in source_dialogue:
+            source_vars = self._interpolation_counts(source_dialogue)
+            remaining_vars = self._interpolation_counts(remainder)
+            if source_vars is not None and remaining_vars is not None:
+                if source_vars[variable] > remaining_vars[variable]:
+                    return variable + remainder
+        return None
 
     def on_write_translated(
         self, translation_file_path: Path, cache_file: CacheFile,
@@ -191,9 +208,14 @@ class RenpyWriter(BaseTranslatedWriter):
                     full_translated_text, original_name_extracted,
                 )
                 if extracted_name is not None:
-                    trans_name = extracted_name
-                    trans_msg = extracted_msg
-                elif full_translated_text.startswith(("[", "【")):
+                    source_dialogue = item.source_text.removeprefix(f"[{original_name_extracted}]")
+                    dialogue = self._dialogue_with_leading_token(extracted_name, full_translated_text, source_dialogue)
+                    if dialogue is None:
+                        trans_name = extracted_name
+                        trans_msg = extracted_msg
+                    else:
+                        trans_msg = dialogue
+                elif full_translated_text[:1] in self.NAME_BRACKETS:
                     # 无法可靠定位正文时，不把损坏的人名前缀写入对白。
                     print(f"警告: {source_file_path}:{line_num + 1} 人名括号不完整或为空，保留原始行。")
                     continue
@@ -227,8 +249,8 @@ class RenpyWriter(BaseTranslatedWriter):
                 # B. 我们成功提取到了新的翻译名字
                 # C. 我们知道原始名字是什么
                 if item.get_extra("name_is_translated") and trans_name and original_name_extracted:
-                    original_variables = self._extract_name_variables(original_name_extracted)
-                    translated_variables = self._extract_name_variables(trans_name)
+                    original_variables = self._interpolation_counts(original_name_extracted)
+                    translated_variables = self._interpolation_counts(trans_name)
                     if original_variables is not None and translated_variables == original_variables:
                         prefix_part = prefix_part.replace(original_name_extracted, trans_name)
                     else:
