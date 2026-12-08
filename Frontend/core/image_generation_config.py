@@ -19,6 +19,28 @@ DEFAULT_IMAGE_GENERATION_PLATFORM = {
     "prompt": "",
 }
 MAX_SEED = 2147483647
+QWEN_MT_IMAGE_SYNTHESIS_PATH = "/api/v1/services/aigc/image2image/image-synthesis"
+
+
+def validate_qwen_mt_image_connection(api_url, api_key=""):
+    """Validate Qwen-MT-Image connection fields without importing the backend."""
+    if not isinstance(api_url, str) or "{" in api_url or "}" in api_url or any(c.isspace() for c in api_url):
+        raise ValueError("千问图像翻译地址不能包含 {WorkspaceId} 占位符，请替换为真实业务空间 ID 或使用 dashscope.aliyuncs.com。")
+    try:
+        address = urlsplit(api_url.strip())
+        valid = (
+            address.scheme in ("http", "https")
+            and bool(address.hostname)
+            and not (address.username or address.password or address.query or address.fragment)
+            and address.path.rstrip("/") in ("", "/api/v1", QWEN_MT_IMAGE_SYNTHESIS_PATH)
+        )
+        _ = address.port
+    except (ValueError, TypeError):
+        valid = False
+    if not valid:
+        raise ValueError("千问图像翻译请填写百炼基地址或完整 /api/v1/services/aigc/image2image/image-synthesis 地址。")
+    if not isinstance(api_key, str) or any(not 33 <= ord(char) <= 126 for char in api_key):
+        raise ValueError("千问图像翻译 API Key 必须是不含空白的 ASCII 文本。")
 
 
 def validate_gemini_connection(api_url, model, api_key=""):
@@ -44,6 +66,8 @@ def normalize_generation_size(value, api_format=None):
     value = value.strip().lower()
     if value == "auto":
         return value
+    if api_format == "QwenMTImage":
+        raise ValueError("千问图像翻译固定保持原图尺寸，输出尺寸请设为 auto。")
     if api_format == "OpenAI":
         if value.replace("*", "x") in ("1024x1024", "1536x1024", "1024x1536"):
             return value.replace("*", "x")
@@ -88,8 +112,8 @@ def validate_image_generation_platform(data, *, require_api_key=False):
     result = normalize_image_generation_platform(data)
     if not result["name"]:
         raise ValueError("请输入生图接口名称。")
-    if result["api_format"] not in ("DashScope", "VolcengineArk", "Gemini", "OpenAI"):
-        raise ValueError("请选择 OpenAI、DashScope、VolcengineArk 或 Gemini 图像编辑接口。")
+    if result["api_format"] not in ("DashScope", "QwenMTImage", "VolcengineArk", "Gemini", "OpenAI"):
+        raise ValueError("请选择 OpenAI、DashScope、QwenMTImage、VolcengineArk 或 Gemini 图像接口。")
     try:
         parsed = urlsplit(result["api_url"])
         valid_url = (parsed.scheme in ("http", "https") and bool(parsed.hostname)
@@ -108,6 +132,8 @@ def validate_image_generation_platform(data, *, require_api_key=False):
         raise ValueError("请先填写并保存接口密钥，再激活此生图接口。")
     if result["api_format"] == "Gemini":
         validate_gemini_connection(result["api_url"], result["model"], result["api_key"])
+    if result["api_format"] == "QwenMTImage":
+        validate_qwen_mt_image_connection(result["api_url"], result["api_key"])
     if result["api_format"] == "OpenAI":
         validate_openai_connection(result["api_url"], result["api_key"], "image_generation")
     if type(result["prompt_extend"]) is not bool:

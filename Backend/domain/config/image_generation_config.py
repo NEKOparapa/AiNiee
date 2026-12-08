@@ -82,13 +82,17 @@ class ImageGenerationConfig:
         return result
 
     def to_request_config(self):
-        return {name: getattr(self, name) for name in ("api_url", "api_key", "api_format", "model", "request_timeout",
-                                                      "prompt_extend", "watermark", "seed")}
+        return {name: getattr(self, name) for name in (
+            "api_url", "api_key", "api_format", "model", "request_timeout",
+            "prompt_extend", "watermark", "seed", "source_language", "target_language",
+        )}
 
 
 def validate_size(value, api_format="DashScope"):
     if value is None or value == "auto":
         return "auto"
+    if api_format == "QwenMTImage":
+        raise PipelineError("IMAGE_GENERATION_CONFIG_ERROR", "千问图像翻译固定保持原图尺寸，生图尺寸需设为 auto", 422)
     if api_format == "OpenAI":
         if isinstance(value, str) and value.replace("*", "x") in ("1024x1024", "1536x1024", "1024x1536"):
             return value.replace("*", "x")
@@ -173,8 +177,16 @@ def resolve_image_generation_config(config=None):
         _ = address.port
     except ValueError:
         valid = False
-    if not valid or values["api_format"] not in ("DashScope", "VolcengineArk", "Gemini", "OpenAI"):
+    if not valid or values["api_format"] not in ("DashScope", "QwenMTImage", "VolcengineArk", "Gemini", "OpenAI"):
         raise PipelineError("IMAGE_GENERATION_CONFIG_ERROR", "请使用无凭据或查询参数的HTTP(S)地址与受支持的生图接口格式", 400)
+    if values["api_format"] == "QwenMTImage":
+        from Backend.infrastructure.image_generation.qwen_mt_image import (
+            normalize_qwen_mt_languages, qwen_mt_image_endpoints,
+        )
+        qwen_mt_image_endpoints(values["api_url"])
+        normalize_qwen_mt_languages(values["source_language"], values["target_language"], values["model"])
+        if any(not 33 <= ord(char) <= 126 for char in values["api_key"]):
+            raise PipelineError("IMAGE_GENERATION_CONFIG_ERROR", "千问图像翻译 API 密钥必须为不含空白的 ASCII 文本", 422)
     if values["api_format"] == "OpenAI":
         try:
             values["api_url"] = openai_media_endpoint(values["api_url"], "/images/edits")
@@ -225,8 +237,14 @@ def validate_image_generation_platform(identifier: str, platform: dict) -> None:
         raise ValueError("生图随机种子必须为空或0至2147483647的整数")
     try:
         api_format = platform.get("api_format", "DashScope")
-        if api_format not in ("DashScope", "VolcengineArk", "Gemini", "OpenAI"):
+        if api_format not in ("DashScope", "QwenMTImage", "VolcengineArk", "Gemini", "OpenAI"):
             raise ValueError("不支持的生图接口格式")
+        if api_format == "QwenMTImage":
+            from Backend.infrastructure.image_generation.qwen_mt_image import qwen_mt_image_endpoints
+            qwen_mt_image_endpoints(platform.get("api_url", ""))
+            api_key = platform.get("api_key", "")
+            if api_key and any(not 33 <= ord(char) <= 126 for char in api_key):
+                raise ValueError("千问图像翻译 API 密钥必须为不含空白的 ASCII 文本")
         if api_format == "OpenAI":
             openai_media_endpoint(platform.get("api_url", ""), "/images/edits")
             validate_openai_key(platform.get("api_key", ""))

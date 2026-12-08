@@ -96,6 +96,8 @@ class MediaProviderForm(QWidget, ConfigMixin):
                 self.model_edit.setText("asr-1.0")
         if not self._loading and format_ == "OpenAI" and not self.model_edit.text().strip():
             self.model_edit.setText("whisper-1" if self.kind == "transcription" else "gpt-image-2.5-sunburst")
+        if not self._loading and self.kind == "image_generation" and format_ == "QwenMTImage" and not self.model_edit.text().strip():
+            self.model_edit.setText("qwen-mt-image-2.0")
         self._sync_format_fields()
         self._changed()
 
@@ -129,6 +131,12 @@ class MediaProviderForm(QWidget, ConfigMixin):
                 if transcription else "使用图片编辑接口上传原图；地址可填 API 基地址或完整 /v1/images/edits 地址。"))
             self.url_edit.setPlaceholderText("https://api.openai.com/v1")
             self.model_edit.setPlaceholderText("whisper-1" if transcription else "gpt-image-2.5-sunburst")
+        elif self.kind == "image_generation" and format_ == "QwenMTImage":
+            self.protocol_hint.show()
+            self.protocol_hint.setText(self.tra(
+                "自动上传原图并保持原图尺寸；地址可填 dashscope.aliyuncs.com 或真实业务空间域名。官方默认限流较低（1 RPM），建议并发数保持为 1。"))
+            self.url_edit.setPlaceholderText("https://dashscope.aliyuncs.com/api/v1/services/aigc/image2image/image-synthesis")
+            self.model_edit.setPlaceholderText("qwen-mt-image-2.0")
 
     def load(self, data):
         values = normalize_media_provider(self.kind, data)

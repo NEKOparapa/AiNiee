@@ -46,6 +46,20 @@
                 "prompt": "",
                 "user_thread_counts": 3
             },
+            "bailian_mt_image": {
+                "name": "千问图像翻译",
+                "api_format": "QwenMTImage",
+                "api_url": "https://dashscope.aliyuncs.com/api/v1/services/aigc/image2image/image-synthesis",
+                "api_key": "",
+                "model": "qwen-mt-image-2.0",
+                "request_timeout": 300,
+                "prompt_extend": false,
+                "watermark": false,
+                "seed": null,
+                "size": "auto",
+                "prompt": "",
+                "user_thread_counts": 1
+            },
             "gemini_image": {
                 "name": "Gemini 官方生图",
                 "api_format": "Gemini",

@@ -52,7 +52,8 @@ class ImageTranslationSettingsOverview(GroupedSettingsPage):
     def _load_fields(self, values):
         generation = values["generation"]
         self.size_edit.setText(generation["size"])
-        self.size_edit.setPlaceholderText("auto / 1K / 2K / 4K" if self._active_format == "Gemini" else
+        self.size_edit.setPlaceholderText("auto" if self._active_format == "QwenMTImage" else
+                                         "auto / 1K / 2K / 4K" if self._active_format == "Gemini" else
                                          "auto / 1024x1024 / 1536x1024 / 1024x1536" if self._active_format == "OpenAI" else
                                          "auto / 1536*1024 / 2K")
         self.export_format_combo.setCurrentIndex(self.export_format_combo.findData(values["export"]["format"]))

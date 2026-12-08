@@ -657,6 +657,46 @@
       "简中": "auto 由接口自动选择。OpenAI 支持 1024x1024、1536x1024、1024x1536；Gemini 支持 1K、2K、4K；Seedream 支持 1K、1.5K、2K。",
       "繁中": "auto 由介面自動選擇。OpenAI 支援 1024x1024、1536x1024、1024x1536；Gemini 支援 1K、2K、4K；Seedream 支援 1K、1.5K、2K。",
       "English": "auto lets the service choose. OpenAI: 1024x1024, 1536x1024, 1024x1536; Gemini: 1K, 2K, 4K; Seedream: 1K, 1.5K, 2K."
+    },
+    "千问图像翻译": {
+      "简中": "千问图像翻译",
+      "繁中": "千問圖像翻譯",
+      "English": "Qwen-MT-Image"
+    },
+    "阿里云百炼 · 千问专用图像翻译（保持原图排版）": {
+      "简中": "阿里云百炼 · 千问专用图像翻译（保持原图排版）",
+      "繁中": "阿里雲百煉 · 千問專用圖像翻譯（保持原圖排版）",
+      "English": "Alibaba Cloud Model Studio · Qwen-MT-Image dedicated layout-preserving image translation"
+    },
+    "千问图像翻译地址不能包含 {WorkspaceId} 占位符，请替换为真实业务空间 ID 或使用 dashscope.aliyuncs.com。": {
+      "简中": "千问图像翻译地址不能包含 {WorkspaceId} 占位符，请替换为真实业务空间 ID 或使用 dashscope.aliyuncs.com。",
+      "繁中": "千問圖像翻譯位址不能包含 {WorkspaceId} 佔位符，請替換為真實業務空間 ID 或使用 dashscope.aliyuncs.com。",
+      "English": "Replace {WorkspaceId} in the Qwen-MT-Image URL with your actual workspace ID, or use dashscope.aliyuncs.com."
+    },
+    "千问图像翻译请填写百炼基地址或完整 /api/v1/services/aigc/image2image/image-synthesis 地址。": {
+      "简中": "千问图像翻译请填写百炼基地址或完整 /api/v1/services/aigc/image2image/image-synthesis 地址。",
+      "繁中": "千問圖像翻譯請填寫百煉基底位址或完整 /api/v1/services/aigc/image2image/image-synthesis 位址。",
+      "English": "Enter a Model Studio base URL or the full /api/v1/services/aigc/image2image/image-synthesis endpoint."
+    },
+    "千问图像翻译 API Key 必须是不含空白的 ASCII 文本。": {
+      "简中": "千问图像翻译 API Key 必须是不含空白的 ASCII 文本。",
+      "繁中": "千問圖像翻譯 API Key 必須是不含空白的 ASCII 文字。",
+      "English": "The Qwen-MT-Image API key must be ASCII text without whitespace."
+    },
+    "千问图像翻译固定保持原图尺寸，输出尺寸请设为 auto。": {
+      "简中": "千问图像翻译固定保持原图尺寸，输出尺寸请设为 auto。",
+      "繁中": "千問圖像翻譯固定保持原圖尺寸，輸出尺寸請設為 auto。",
+      "English": "Qwen-MT-Image preserves original image dimensions; set output size to auto."
+    },
+    "请选择 OpenAI、DashScope、QwenMTImage、VolcengineArk 或 Gemini 图像接口。": {
+      "简中": "请选择 OpenAI、DashScope、QwenMTImage、VolcengineArk 或 Gemini 图像接口。",
+      "繁中": "請選擇 OpenAI、DashScope、QwenMTImage、VolcengineArk 或 Gemini 圖像介面。",
+      "English": "Select OpenAI, DashScope, QwenMTImage, VolcengineArk, or Gemini for image translation."
+    },
+    "自动上传原图并保持原图尺寸；地址可填 dashscope.aliyuncs.com 或真实业务空间域名。官方默认限流较低（1 RPM），建议并发数保持为 1。": {
+      "简中": "自动上传原图并保持原图尺寸；地址可填 dashscope.aliyuncs.com 或真实业务空间域名。官方默认限流较低（1 RPM），建议并发数保持为 1。",
+      "繁中": "自動上傳原圖並保持原圖尺寸；位址可填 dashscope.aliyuncs.com 或真實業務空間網域。官方預設限流較低（1 RPM），建議並行數保持為 1。",
+      "English": "Uploads the original image automatically and preserves dimensions. Enter dashscope.aliyuncs.com or your workspace domain. Default rate limit is low (1 RPM); keep concurrency at 1."
     }
   }
 }

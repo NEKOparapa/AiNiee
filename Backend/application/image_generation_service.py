@@ -175,6 +175,12 @@ def _generate_file(project, resolved, context, protected):
             "code": "IMAGE_GENERATION_UNSUPPORTED_PARAMETERS",
             "message": "Seedream使用标准提示词优化；现有随机种子和关闭自动改写设置不适用于此接口，未发送这两个参数。",
         })
+    if resolved.api_format == "QwenMTImage" and (
+            resolved.seed is not None or resolved.watermark or (resolved.prompt.strip() and not resolved.prompt.strip().isascii())):
+        report["warnings"].append({
+            "code": "IMAGE_GENERATION_UNSUPPORTED_PARAMETERS",
+            "message": "千问图像翻译使用结构化语种参数（domainHint 仅支持英文）；非英文补充要求、随机种子和水印设置不适用于此接口，已自动忽略。",
+        })
     outputs = []
     if context.on_model_prepared:
         try:

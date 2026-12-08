@@ -184,7 +184,8 @@ class MediaProviderPage(QFrame, ConfigMixin, ToastMixin, Base):
             data = normalize_media_provider(self.KIND, platform)
             group = "online" if data.get("group") == "online" else "custom"
             if group == "online":
-                data.setdefault("icon", {"DashScope": "dashscope", "MiniMax": "custom", "OpenAI": "openai",
+                data.setdefault("icon", {"DashScope": "dashscope", "QwenMTImage": "dashscope", "Gemini": "google",
+                                         "MiniMax": "custom", "OpenAI": "openai",
                                          "DeepSeek": "deepseek"}.get(data["api_format"], "volcengine"))
             groups[group].append((identifier, data))
         if self._active_dialog is not None:

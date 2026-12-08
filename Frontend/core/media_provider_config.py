@@ -3,7 +3,10 @@
 import copy
 from urllib.parse import urlsplit
 
-from Frontend.core.image_generation_config import DEFAULT_IMAGE_GENERATION_PLATFORM, validate_gemini_connection
+from Frontend.core.image_generation_config import (
+    DEFAULT_IMAGE_GENERATION_PLATFORM, QWEN_MT_IMAGE_SYNTHESIS_PATH,
+    validate_gemini_connection, validate_qwen_mt_image_connection,
+)
 from Frontend.core.openai_media_config import validate_openai_connection
 
 
@@ -20,7 +23,7 @@ SUPPORTED_LANGUAGE_HINTS = frozenset(
 )
 PROVIDER_FORMATS = {
     "transcription": ("OpenAI", "DashScope", "VolcengineASRFast", "MiniMax", "DeepSeek"),
-    "image_generation": ("OpenAI", "DashScope", "VolcengineArk", "Gemini"),
+    "image_generation": ("OpenAI", "DashScope", "QwenMTImage", "VolcengineArk", "Gemini"),
 }
 PROVIDER_DEFAULTS = {
     "transcription": DEFAULT_TRANSCRIPTION_PLATFORM,
@@ -68,6 +71,19 @@ def get_media_provider_presets(kind):
             },
         })
     elif kind == "image_generation":
+        presets["bailian_mt_image"] = {
+            **defaults,
+            "name": "千问图像翻译",
+            "api_format": "QwenMTImage",
+            "api_url": f"https://dashscope.aliyuncs.com{QWEN_MT_IMAGE_SYNTHESIS_PATH}",
+            "api_key": "",
+            "model": "qwen-mt-image-2.0",
+            "user_thread_counts": 1,
+            "prompt_extend": False,
+            "group": "online",
+            "icon": "dashscope",
+            "description": "阿里云百炼 · 千问专用图像翻译（保持原图排版）",
+        }
         presets["volcengine_seedream"] = {
             "name": "火山", "api_format": "VolcengineArk",
             "api_url": "https://ark.cn-beijing.volces.com/api/v3/images/generations",
@@ -159,6 +175,8 @@ def validate_media_provider(kind, data, *, require_credentials=False):
         raise ValueError("请先填写接口密钥，再激活此接口。")
     if kind == "image_generation" and result["api_format"] == "Gemini":
         validate_gemini_connection(result["api_url"], result["model"], result["api_key"])
+    if kind == "image_generation" and result["api_format"] == "QwenMTImage":
+        validate_qwen_mt_image_connection(result["api_url"], result["api_key"])
     if result["api_format"] == "OpenAI":
         validate_openai_connection(result["api_url"], result["api_key"], kind)
     if result["api_format"] == "DeepSeek":
