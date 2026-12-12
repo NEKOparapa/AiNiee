@@ -17,7 +17,7 @@ from Backend.infrastructure.files.writers.base_writer import OutputConfig
 ensure_pdf_runtime()
 ensure_skimage()
 
-from babeldoc.babeldoc_exception.BabelDOCException import ExtractTextError
+from babeldoc.babeldoc_exception.BabelDOCException import ExtractTextError, ScannedPDFError
 from babeldoc.docvision.base_doclayout import DocLayoutModel
 from babeldoc.format.pdf.high_level import do_translate, get_translation_stage
 from babeldoc.format.pdf.translation_config import TranslateResult, TranslationConfig
@@ -101,7 +101,10 @@ class BabeldocPdfAccessor:
                 no_dual=reading or bool(output and not output.bilingual_config.enabled),
                 no_mono=reading or bool(output and not output.translated_config.enabled),
                 pool_max_workers=1,
-                skip_scanned_detection=True,
+                # Searchable scans keep the visible source text in the page image.
+                # Let BabelDOC mask it before drawing the translation.
+                skip_scanned_detection=False,
+                auto_enable_ocr_workaround=True,
                 auto_extract_glossary=False,
                 save_auto_extracted_glossary=False,
                 **_PARSER_SETTINGS,
@@ -113,8 +116,10 @@ class BabeldocPdfAccessor:
                     result = do_translate(monitor, config)
             except _ReadComplete:
                 pass
-            except ExtractTextError as exc:
-                raise PipelineError("SCANNED_PDF_NOT_SUPPORTED", "PDF 不包含可复制文本，本轮不支持扫描件") from exc
+            except (ExtractTextError, ScannedPDFError) as exc:
+                raise PipelineError(
+                    "SCANNED_PDF_NOT_SUPPORTED", "无法提取 PDF 文本，请先用 OCR 生成带文字层的 PDF 再导入"
+                ) from exc
             finally:
                 # BabelDOC leaves PyMuPDF reference cycles after metadata/TOC
                 # processing. Release their file handles before cleaning up on Windows.

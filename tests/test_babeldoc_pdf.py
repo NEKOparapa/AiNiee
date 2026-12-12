@@ -6,6 +6,63 @@ import unittest
 
 @unittest.skipUnless(os.environ.get("AINIEE_TEST_PDF") == "1", "需要 BabelDOC 字体和版面模型")
 class BabeldocPdfTest(unittest.TestCase):
+    _scan_line = "The original English sentence is printed on the scanned page."
+
+    def _make_scan(self, source, *, searchable):
+        import pymupdf
+        with pymupdf.open() as doc:
+            page = doc.new_page(width=400, height=300)
+            page.insert_text((32, 100), self._scan_line, fontsize=12)
+            image = page.get_pixmap(dpi=144)
+            scan = doc.new_page(width=400, height=300)
+            scan.insert_image(scan.rect, pixmap=image)
+            if searchable:
+                scan.insert_text((32, 100), self._scan_line, fontsize=12, render_mode=3)
+            else:
+                doc.delete_page(0)
+            doc.save(source)
+
+    def test_image_only_scan_requests_ocr(self):
+        from Backend.application.pipeline_common import PipelineError
+        from Backend.application.read_service import read_document
+
+        source = Path(self.enterContext(TemporaryDirectory())) / "image.pdf"
+        self._make_scan(source, searchable=False)
+        with self.assertRaises(PipelineError) as raised:
+            read_document(source)
+        self.assertEqual(raised.exception.code, "SCANNED_PDF_NOT_SUPPORTED")
+
+    def test_searchable_scan_masks_source_image_behind_translation(self):
+        import pymupdf
+        from Backend.application.read_service import read_document
+        from Backend.application.write_service import write_model
+        from Backend.domain.models.cache_item import TranslationStatus
+
+        root = Path(self.enterContext(TemporaryDirectory()))
+        source = root / "scan.pdf"
+        self._make_scan(source, searchable=True)
+
+        # The short translation leaves the end of the old line empty. Text
+        # extraction alone cannot tell whether the image still shows English.
+        tail = pymupdf.Rect(260, 90, 342, 103)
+        with pymupdf.open(source) as doc:
+            self.assertFalse(doc[1].get_pixmap(clip=tail).is_unicolor)
+
+        project = read_document(source)["model"]
+        file = next(iter(project.files.values()))
+        self.assertEqual([item.source_text for item in file.items], [self._scan_line] * 2)
+        for item in file.items:
+            item.translated_text = "测试译文"
+            item.translation_status = TranslationStatus.TRANSLATED
+
+        result = write_model(project, {"output_dir": str(root / "out")})
+        self.assertEqual(result["status"], "success", result["report"])
+        with pymupdf.open(result["files"][0]["path"]) as doc:
+            self.assertEqual(len(doc), 2)
+            for page in doc:
+                self.assertIn("测试译文", "".join(page.get_text().split()))
+                self.assertTrue(page.get_pixmap(clip=tail).is_unicolor)
+
     def test_selected_pages_and_duplicate_paragraphs_round_trip(self):
         import pymupdf
         from Backend.application.read_service import read_document
