@@ -5,6 +5,12 @@ from typing import List, Optional, Tuple, Dict, Any
 from Backend.domain.models.cache_file import CacheFile
 from Backend.domain.models.cache_item import CacheItem
 from Backend.domain.models.cache_project import ProjectType
+from Backend.infrastructure.files.accessors.renpy_accessor import (
+    find_first_unescaped_quote,
+    find_last_unescaped_quote,
+    is_escaped_quote,
+    parse_renpy_dialogue_line,
+)
 from Backend.infrastructure.files.readers.base_reader import (
     BaseSourceReader,
     InputConfig,
@@ -23,6 +29,7 @@ class RenpyReader(BaseSourceReader):
     7. # "yyy"yyy"yyy" / # "yyy"yyy"yyy"  , yyy"yyy"yyy是原文文本，无人名信息，人名不需要翻译
     8. # tag ""yyy",yyy"yyy"" / tag ""yyy",yyy"yyy""  , "yyy",yyy"yyy"是原文文本，tag 是人名代号，人名不需要翻译
     9. # tag "\"yyy\"" / # tag "\"yyy\""  , \"yyy\"是原文文本，带转义双引号，tag 是人名代号，人名不需要翻译
+    10. # tag "..." (x, y, "pos") / with ... / nointeract / id ... , 支持对白后附带 Ren'Py say 参数或子句
     *. 支持中间夹杂 voice 语句的格式，并跳过 voice 语句
     """
     def __init__(self, input_config: InputConfig):
@@ -38,94 +45,30 @@ class RenpyReader(BaseSourceReader):
 
     # 正则表达式定义
     COMMENT_TRANSLATION_START_PATTERN = re.compile(r"^\s*#\s*")
-    CHARACTER_FUNC_PATTERN = re.compile(r'^Character\(\s*"([^"]+)"')
-    STRING_LITERAL_PATTERN = re.compile(r'^"([^"]+)"$')
+    CHARACTER_FUNC_PATTERN = re.compile(r'^Character\(\s*"((?:\\.|[^"\\])+)"')
+    STRING_LITERAL_PATTERN = re.compile(r'^"((?:\\.|[^"\\])+)"$')
 
     def _is_escaped_quote(self, text: str, pos: int) -> bool:
         """检查指定位置的引号是否被转义。"""
-        if pos == 0:
-            return False
-        backslash_count = 0
-        check_pos = pos - 1
-        while check_pos >= 0 and text[check_pos] == '\\':
-            backslash_count += 1
-            check_pos -= 1
-        return backslash_count % 2 == 1
+        return is_escaped_quote(text, pos)
 
     def _find_last_unescaped_quote(self, text: str, end: int = -1) -> int:
         """从后往前查找最后一个未转义的双引号。"""
-        if end == -1:
-            end = len(text)
-        pos = end - 1
-        while pos >= 0:
-            if text[pos] == '"' and not self._is_escaped_quote(text, pos):
-                return pos
-            pos -= 1
-        return -1
+        return find_last_unescaped_quote(text, end)
 
     def _find_first_unescaped_quote(self, text: str, start: int = 0) -> int:
         """从前往后查找第一个未转义的双引号。"""
-        pos = start
-        while pos < len(text):
-            if text[pos] == '"' and not self._is_escaped_quote(text, pos):
-                return pos
-            pos += 1
-        return -1
+        return find_first_unescaped_quote(text, start)
 
     def _get_dialogue_parts(self, line: str) -> Optional[Tuple[Optional[str], str]]:
         """
-        从一行代码中解析 [标签] 和 [文本]。
-        
-        逻辑改进：
-        为了区分 'Tag "Text"' 和 '"Text with "quotes" inside"', 
-        我们检查倒数第二个引号前面是否是空格。
-        
+        从一行代码中解析 [标签] 和 [文本]，支持对白后的 say 参数与子句。
         返回: (Tag, Text) 或 (None, Text) 或 None(解析失败)
         """
-        # 1. 找到最后一个引号（潜在的文本结束符）
-        last_quote_index = self._find_last_unescaped_quote(line)
-        if last_quote_index == -1:
+        parsed = parse_renpy_dialogue_line(line)
+        if parsed is None:
             return None
-
-        # 2. 找到倒数第二个引号（潜在的文本开始符）
-        start_quote_index = self._find_last_unescaped_quote(line, last_quote_index)
-        
-        is_valid_split = False
-        
-        if start_quote_index != -1:
-            # 如果 start_quote_index 为 0，说明整行以引号开头 (如 "Text")，这是有效的（Tag为None或空）
-            if start_quote_index == 0:
-                is_valid_split = True
-            else:
-                # 检查引号前的一个字符
-                char_before = line[start_quote_index - 1]
-                # Ren'Py 语法要求 Tag 和 "Text" 之间必须有空格分隔
-                # 如果引号前是字母（如 "this"），说明这只是文本内部的引用，不是对话开始
-                if char_before.isspace():
-                    is_valid_split = True
-        
-        # 3. 路径 A: 成功识别为 [Tag] [Text] 结构
-        if is_valid_split:
-            tag = line[:start_quote_index].strip()
-            text = line[start_quote_index + 1:last_quote_index]
-            # 如果 Tag 为空字符串，统一返回 None，方便后续处理
-            if not tag:
-                return None, text
-            return tag, text
-
-        # 4. 路径 B: 切分验证失败，可能是包含内部引号的纯文本行
-        # 尝试将整行视为一个文本块：从第一个引号到最后一个引号
-        first_quote_from_start = self._find_first_unescaped_quote(line)
-        
-        if first_quote_from_start != -1 and last_quote_index > first_quote_from_start:
-            # 检查引号前是否有内容。如果前面有乱七八糟的内容但没通过上面的 split 检查，可能格式不对，忽略。
-            # 如果前面是空的（忽略缩进），则视为无 Tag 的旁白。
-            prefix = line[:first_quote_from_start].strip()
-            if not prefix:
-                text = line[first_quote_from_start + 1 : last_quote_index]
-                return None, text # Tag 为 None
-
-        return None
+        return parsed.tag, parsed.text
 
     def _extract_name_info(self, tag: Optional[str]) -> Dict[str, Any]:
         """
@@ -164,7 +107,7 @@ class RenpyReader(BaseSourceReader):
         i = 0
         while i < len(lines):
             line = lines[i]
-            stripped = line.strip()
+            stripped = line.lstrip("\ufeff").strip()
 
             # --- 格式 1: old / new ---
             if stripped.startswith("old "):

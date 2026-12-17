@@ -5,6 +5,12 @@ from pathlib import Path
 from Backend.domain.models.cache_file import CacheFile
 from Backend.domain.models.cache_project import ProjectType
 from Backend.domain.models.cache_item import TranslationStatus
+from Backend.infrastructure.files.accessors.renpy_accessor import (
+    find_first_unescaped_quote,
+    find_last_unescaped_quote,
+    is_escaped_quote,
+    parse_renpy_dialogue_line,
+)
 from Backend.infrastructure.files.writers.base_writer import (
     BaseTranslatedWriter,
     OutputConfig,
@@ -25,39 +31,16 @@ class RenpyWriter(BaseTranslatedWriter):
         return ProjectType.RENPY
 
     def _is_escaped_quote(self, text: str, pos: int) -> bool:
-        """
-        检查指定位置的引号是否被转义。
-        """
-        if pos == 0:
-            return False
-        backslash_count = 0
-        check_pos = pos - 1
-        while check_pos >= 0 and text[check_pos] == '\\':
-            backslash_count += 1
-            check_pos -= 1
-        return backslash_count % 2 == 1
+        """检查指定位置的引号是否被转义。"""
+        return is_escaped_quote(text, pos)
 
     def _find_first_unescaped_quote(self, text: str, start: int = 0) -> int:
-        """
-        从前往后查找第一个未转义的双引号。
-        """
-        pos = start
-        while pos < len(text):
-            if text[pos] == '"' and not self._is_escaped_quote(text, pos):
-                return pos
-            pos += 1
-        return -1
+        """从前往后查找第一个未转义的双引号。"""
+        return find_first_unescaped_quote(text, start)
 
     def _find_last_unescaped_quote(self, text: str) -> int:
-        """
-        从后往前查找最后一个未转义的双引号。
-        """
-        pos = len(text) - 1
-        while pos >= 0:
-            if text[pos] == '"' and not self._is_escaped_quote(text, pos):
-                return pos
-            pos -= 1
-        return -1
+        """从后往前查找最后一个未转义的双引号。"""
+        return find_last_unescaped_quote(text)
     
     def _escape_quotes_for_renpy(self, text: str) -> str:
         """转义文本内的双引号，保留 \"、"" 和 " "。"""
@@ -226,18 +209,22 @@ class RenpyWriter(BaseTranslatedWriter):
             new_trans_msg = self._escape_quotes_for_renpy(trans_msg)
             
             # --- 3. 定位原始行结构 ---
-            tag = item.require_extra("tag")
-            search_start_index = 0
-            if tag:
-                try:
-                    tag_start_index = original_line.find(tag)
-                    if tag_start_index != -1:
-                        search_start_index = tag_start_index + len(tag)
-                except Exception:
-                    pass
-
-            first_quote_index = self._find_first_unescaped_quote(original_line, search_start_index)
-            last_quote_index = self._find_last_unescaped_quote(original_line)
+            parsed_line = parse_renpy_dialogue_line(original_line)
+            if parsed_line is not None:
+                first_quote_index = parsed_line.quote_start
+                last_quote_index = parsed_line.quote_end
+            else:
+                tag = item.require_extra("tag")
+                search_start_index = 0
+                if tag:
+                    try:
+                        tag_start_index = original_line.find(tag)
+                        if tag_start_index != -1:
+                            search_start_index = tag_start_index + len(tag)
+                    except Exception:
+                        pass
+                first_quote_index = self._find_first_unescaped_quote(original_line, search_start_index)
+                last_quote_index = self._find_last_unescaped_quote(original_line)
 
             if first_quote_index != -1 and last_quote_index > first_quote_index:
                 prefix_part = original_line[:first_quote_index + 1] # 含左引号
@@ -252,7 +239,12 @@ class RenpyWriter(BaseTranslatedWriter):
                     original_variables = self._interpolation_counts(original_name_extracted)
                     translated_variables = self._interpolation_counts(trans_name)
                     if original_variables is not None and translated_variables == original_variables:
-                        prefix_part = prefix_part.replace(original_name_extracted, trans_name)
+                        escaped_trans_name = self._escape_quotes_for_renpy(trans_name)
+                        quoted_original = f'"{original_name_extracted}"'
+                        if quoted_original in prefix_part:
+                            prefix_part = prefix_part.replace(quoted_original, f'"{escaped_trans_name}"', 1)
+                        else:
+                            prefix_part = prefix_part.replace(original_name_extracted, escaped_trans_name, 1)
                     else:
                         print(f"警告: {source_file_path}:{line_num + 1} 译文人名变量不完整或发生变化，保留原人名。")
 
