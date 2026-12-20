@@ -10,9 +10,14 @@ from Backend.infrastructure.files.accessors import zip_util as ZipUtil
 class DocxAccessor:
 
     _WORD_JOIN_CHARS = frozenset(ascii_letters + digits + "'’-")
+    # Word 中合法但不是纯文本的 run 子节点。合并拆分单词时必须原样保留它们，
+    # 因此把它们全部视为“特殊内容”，不参与文本搬移。
     _NON_TEXT_TAGS = frozenset({
-        "br", "tab", "cr", "drawing", "object", "pict",
-        "footnoteReference", "endnoteReference", "fldChar", "instrText",
+        "br", "tab", "cr", "ptab",
+        "noBreakHyphen", "softHyphen", "sym", "lastRenderedPageBreak",
+        "drawing", "object", "pict",
+        "footnoteReference", "endnoteReference", "commentReference",
+        "fldChar", "instrText", "delText",
     })
 
     def read_content(self, source_file_path: Path):
@@ -38,7 +43,11 @@ class DocxAccessor:
         return tag.name.split(":")[-1] if tag.name else ""
 
     def _find_texts(self, run: Tag):
-        return run.find_all(lambda tag: self._local_name(tag) == "t")
+        # 只取 run 的直接子级文本节点，避免误把文本框、图形等嵌套结构里的
+        # <w:t> 当作普通文字搬移或抽取
+        return [
+            child for child in run.children if self._is_tag_of(child, "t")
+        ]
 
     def _get_style(self, run: Tag):
         rpr = run.find("w:rPr") or run.find("rPr")
@@ -73,20 +82,54 @@ class DocxAccessor:
         )
 
     def _text_can_move_out(self, run: Tag) -> bool:
-        # 只有当换行、制表符等非文本内容都在文字之前时，才能把文字挪到下一个 run，
-        # 否则会改变原有顺序
+        # 只有当换行、制表符、连字符等非文本内容全部位于文字之前，且 run 的子节点
+        # 结构完全可识别时，才能安全地把文字挪到下一个 run，否则会改变顺序或丢内容。
+        # 遇到未知或嵌套内容时保守地返回 False（不合并）。
         seen_text = False
         for child in run.children:
+            if isinstance(child, NavigableString):
+                if child.strip():
+                    return False
+                continue
             if not isinstance(child, Tag):
                 continue
             name = self._local_name(child)
             if name == "rPr":
                 continue
             if name == "t":
+                # 文本节点应直接挂在 run 下；带嵌套结构视为未知
+                if child.find(True) is not None:
+                    return False
                 seen_text = True
-            elif seen_text:
+            elif name in self._NON_TEXT_TAGS:
+                if seen_text:
+                    return False
+            else:
+                # 未知的非文本子节点，保守地不搬移文字
                 return False
         return True
+
+    def _run_has_unknown_content(self, run: Tag) -> bool:
+        # 保守判断 run 是否含有无法识别的结构（嵌套文本、未知子节点、裸文本）。
+        # 命中时一律不参与合并，避免搬移或丢弃内容。
+        for child in run.children:
+            if isinstance(child, NavigableString):
+                if child.strip():
+                    return True
+                continue
+            if not isinstance(child, Tag):
+                continue
+            name = self._local_name(child)
+            if name == "rPr":
+                continue
+            if name == "t":
+                if child.find(True) is not None:
+                    return True
+                continue
+            if name in self._NON_TEXT_TAGS:
+                continue
+            return True
+        return False
 
     def _merge_adjacent_same_style_run(self, paragraph: Tag):
 
@@ -112,6 +155,11 @@ class DocxAccessor:
                 new_children.append(current)
                 i += 1
                 continue
+            # run 含有无法识别的结构时保守地不合并
+            elif self._run_has_unknown_content(current):
+                new_children.append(current)
+                i += 1
+                continue
 
             # 如果是run节点，尝试合并后续格式相同、或属于同一个单词的run
             merged_run = current
@@ -122,8 +170,11 @@ class DocxAccessor:
                 # 遇到其他类型节点，停止合并
                 if not self._is_tag_of(next_node, "r"):
                     break
-                # 带有换行、制表符、图片、脚注等非纯文本内容的run不参与合并，避免丢失内容
-                if self._has_special_content(next_node):
+                # 带有换行、制表符、图片、脚注等非纯文本内容，或含有无法识别的结构时，
+                # 不参与合并，避免丢失或错误搬移内容
+                if self._has_special_content(next_node) or self._run_has_unknown_content(
+                    next_node
+                ):
                     break
                 next_texts = self._find_texts(next_node)
                 if len(next_texts) != 1 or next_texts[0].string is None:

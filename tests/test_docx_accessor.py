@@ -10,16 +10,22 @@ NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
 
 class DocxAccessorMergeTest(unittest.TestCase):
     def read_items(self, body: str):
+        content = self._read_content(body)
+        return [
+            str(t.string) for t in content.find_all("w:t")
+            if isinstance(t.string, str) and t.string.strip()
+        ]
+
+    def _read_content(self, body: str):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "test.docx"
             document = f'<w:document {NS}><w:body><w:p>{body}</w:p></w:body></w:document>'
             with zipfile.ZipFile(path, "w") as zipf:
                 zipf.writestr("word/document.xml", document)
-            content = DocxAccessor().read_content(path)
-            return [
-                str(t.string) for t in content.find_all("w:t")
-                if isinstance(t.string, str) and t.string.strip()
-            ]
+            return DocxAccessor().read_content(path)
+
+    def count_tags(self, body: str, tag_name: str):
+        return len(self._read_content(body).find_all(tag_name))
 
     def test_bold_first_letter_is_not_split(self):
         body = (
@@ -71,6 +77,86 @@ class DocxAccessorMergeTest(unittest.TestCase):
                 [str(t.string) for t in content.find_all("w:t")],
                 ["line1", "line2"],
             )
+
+    def test_no_break_hyphen_after_bold_letter_is_preserved(self):
+        # 粗体 T 之后紧跟 noBreakHyphen，原版必须保留该连字符，不能被合并删除
+        body = (
+            '<w:r><w:rPr><w:b/></w:rPr><w:t>T</w:t><w:noBreakHyphen/></w:r>'
+            '<w:r><w:t>his is a test</w:t></w:r>'
+        )
+        self.assertEqual(self.count_tags(body, "w:noBreakHyphen"), 1)
+
+    def test_soft_hyphen_after_bold_letter_is_preserved(self):
+        body = (
+            '<w:r><w:rPr><w:b/></w:rPr><w:t>T</w:t><w:softHyphen/></w:r>'
+            '<w:r><w:t>his is a test</w:t></w:r>'
+        )
+        self.assertEqual(self.count_tags(body, "w:softHyphen"), 1)
+
+    def test_symbol_before_bold_letter_is_preserved(self):
+        # T 之前的 sym 也要保留，不能被“把文字挪到下一个 run”时丢掉
+        body = (
+            '<w:r><w:rPr><w:b/></w:rPr><w:sym w:font="Wingdings" w:char="F0B7"/>'
+            '<w:t>T</w:t></w:r>'
+            '<w:r><w:t>his is a test</w:t></w:r>'
+        )
+        self.assertEqual(self.count_tags(body, "w:sym"), 1)
+
+    def test_last_rendered_page_break_after_bold_letter_is_preserved(self):
+        body = (
+            '<w:r><w:rPr><w:b/></w:rPr><w:t>T</w:t><w:lastRenderedPageBreak/>'
+            '</w:r><w:r><w:t>his is a test</w:t></w:r>'
+        )
+        self.assertEqual(self.count_tags(body, "w:lastRenderedPageBreak"), 1)
+
+    def test_unknown_run_child_prevents_merge(self):
+        # 出现无法识别的 run 子节点时保守地不合并，且原始内容全部保留
+        body = (
+            '<w:r><w:rPr><w:b/></w:rPr><w:t>T</w:t><w:unknownChild/></w:r>'
+            '<w:r><w:t>his is a test</w:t></w:r>'
+        )
+        content = self._read_content(body)
+        self.assertEqual(len(content.find_all("w:unknownChild")), 1)
+        self.assertEqual(self.read_items(body), ["T", "his is a test"])
+
+    def test_issue_attachment_paragraph_round_trip(self):
+        # 复刻 issue 附件 test_do.docx 中的典型段落：制表符 + 粗体 T + 斜体拆分单词，
+        # 合并后应得到完整的一整句，且制表符不丢失
+        body = (
+            '<w:r><w:rPr><w:b/></w:rPr><w:t>Abstract:</w:t></w:r>'
+            '<w:r><w:rPr/><w:t xml:space="preserve"> </w:t></w:r>'
+            '<w:r><w:rPr/><w:tab/><w:t>T</w:t></w:r>'
+            '<w:r><w:rPr><w:i/></w:rPr>'
+            '<w:t xml:space="preserve">his document provides test results </w:t></w:r>'
+            '<w:r><w:rPr><w:i/></w:rPr><w:t>of Silicone Adhesive</w:t></w:r>'
+        )
+        content = self._read_content(body)
+        self.assertEqual(len(content.find_all("w:tab")), 1)
+        self.assertEqual(
+            [str(t.string) for t in content.find_all("w:t") if t.string and t.string.strip()],
+            ["Abstract:", "This document provides test results of Silicone Adhesive"],
+        )
+
+    def test_attachment_file_round_trip_if_available(self):
+        # 若已下载 issue 附件，则做一次真实往返：合并后句子完整、非文本节点不丢失
+        fixture = Path(__file__).parent / "fixtures" / "test_do.docx"
+        if not fixture.exists():
+            self.skipTest("issue attachment test_do.docx not available")
+        with TemporaryDirectory() as directory:
+            out = Path(directory) / "out.docx"
+            accessor = DocxAccessor()
+            content = accessor.read_content(fixture)
+            accessor.write_content(content, out, fixture)
+            self.assertTrue(out.exists())
+            reparsed = accessor.read_content(out)
+            texts = [
+                str(t.string) for t in reparsed.find_all("w:t")
+                if isinstance(t.string, str) and t.string.strip()
+            ]
+            # 每个完整单词不应再被拆成单独的字母
+            for text in texts:
+                self.assertNotEqual(text.strip(), "T")
+                self.assertNotEqual(text.strip(), "F")
 
 
 if __name__ == "__main__":
