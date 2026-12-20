@@ -74,12 +74,26 @@ class DocxAccessor:
         return None
 
     def _get_style(self, run: Tag):
-        rpr = run.find("w:rPr") or run.find("rPr")
-        if not rpr:
+        # 与 _is_tag_of 保持同一套策略：按本地名（去前缀）查找 rPr，
+        # 否则 <x:r><x:rPr/></x:r> 这类非 w 前缀的 run 取不到格式，
+        # 会被误判成与粗体 run 格式相同而在合并时被搬走文字。
+        rpr = None
+        for child in run.children:
+            if self._is_tag_of(child, "rPr"):
+                rpr = child
+                break
+        if rpr is None:
             return {}
         return {
             self._local_name(tag): tag.attrs for tag in rpr.find_all(recursive=False)
         }
+
+    def _text_prefix(self, run: Tag) -> str:
+        # 取 run 内文本节点的命名空间前缀（w:t -> "w"），用于判断两段文字
+        # 是否属于同一命名空间，跨前缀搬移文字会让读取端丢失条目
+        for text in self._find_texts(run):
+            return text.prefix or ""
+        return ""
 
     def _is_tag_of(self, ele: PageElement, tag_name: str):
         return (
@@ -204,6 +218,11 @@ class DocxAccessor:
                 # 没有任何非空文字时保持不合并
                 next_t = self._last_non_empty_text(next_node)
                 if next_t is None:
+                    break
+
+                # 文本节点前缀不同（例如粗体 <w:t> 与 <x:t>）时，搬移文字会让只收集
+                # 一种前缀的读取端丢掉这条翻译，因此保守地停止合并
+                if self._text_prefix(merged_run) != self._text_prefix(next_node):
                     break
 
                 # 换行、制表符等非文本内容位于文字之后时，继续合并会打乱顺序，停止

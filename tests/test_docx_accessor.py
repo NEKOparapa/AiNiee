@@ -203,6 +203,23 @@ class DocxAccessorMergeTest(unittest.TestCase):
         )
         self.assertEqual(self.read_items(body), ["abcd"])
 
+    def test_run_with_foreign_prefix_rpr_is_not_treated_as_same_style(self):
+        # 非 w 前缀的 run（<x:r><x:rPr/></x:r>）也要参与格式判断：按本地名找到 rPr，
+        # 否则粗体 <w:t> 的文字会被搬进 <x:t>，只收集 w:t 的读取端就丢条目。
+        # 这里同时断言文字整体不丢失（含全部原文）。
+        body = (
+            '<w:r><w:rPr><w:b/></w:rPr><w:t>T</w:t></w:r>'
+            '<x:r><x:rPr/><x:t>his is a test</x:t></x:r>'
+        )
+        content = self._read_content(body)
+        self.assertIn("T", self.read_items(body))
+        all_text = "".join(
+            str(node.string) for node in content.find_all("t")
+            if isinstance(node.string, str)
+        )
+        self.assertIn("T", all_text)
+        self.assertIn("his is a test", all_text)
+
     def test_issue_attachment_paragraph_round_trip(self):
         # 复刻 issue 附件 test_do.docx 中的典型段落：制表符 + 粗体 T + 斜体拆分单词，
         # 合并后应得到完整的一整句，且制表符不丢失
