@@ -49,9 +49,26 @@ class DocxAccessor:
             child for child in run.children if self._is_tag_of(child, "t")
         ]
 
+    def _text_values(self, run: Tag):
+        # 按文档顺序返回 run 全部直接子级 <w:t> 的文字，空 <w:t/> 记为 ""。
+        # 合并时必须按顺序处理全部文本节点，否则同一 run 内的多段文字会被丢弃。
+        values = []
+        for text in self._find_texts(run):
+            value = text.string
+            values.append("" if value is None else value)
+        return values
+
     def _last_non_empty_text(self, run: Tag):
         # 取 run 里最后一个真正承载文字的 <w:t>，跳过尾部/中间的空 <w:t/>
         for text in reversed(self._find_texts(run)):
+            if text.string is not None and text.string != "":
+                return text
+        return None
+
+    def _first_non_empty_text(self, run: Tag):
+        # 取 run 里第一个真正承载文字的 <w:t>，合并时把前面的文字接到它上面，
+        # 才能保证文字顺序不被打乱
+        for text in self._find_texts(run):
             if text.string is not None and text.string != "":
                 return text
         return None
@@ -210,12 +227,19 @@ class DocxAccessor:
                     ):
                         # 合并后沿用文字更多的那一段的格式：把当前文字并入下一个 run，
                         # 当前 run 里若只有换行、制表符等非文本内容则原地保留
+                        # 必须接到 next_node 的第一个非空 <w:t> 上，其余 <w:t> 保持
+                        # 原位不动，否则同一 run 内前面几段文字会排到合并文字之前
+                        next_first_t = self._first_non_empty_text(next_node)
+                        if next_first_t is None:
+                            break
                         if any(
                             text.get("xml:space") == "preserve"
                             for text in self._find_texts(merged_run)
                         ):
-                            next_t["xml:space"] = "preserve"
-                        next_t.string = self._get_run_text(merged_run) + next_t.get_text()
+                            next_first_t["xml:space"] = "preserve"
+                        next_first_t.string = (
+                            self._get_run_text(merged_run) + next_first_t.get_text()
+                        )
                         for text in self._find_texts(merged_run):
                             text.extract()
                         # 换行、制表符等非文本内容留在原来的 run 中，不能丢
@@ -230,9 +254,17 @@ class DocxAccessor:
                 # merged_run 里没有可承接文字的 <w:t> 时不合并，保住原文
                 if current_t is None:
                     break
-                if next_t.get("xml:space") == "preserve":
+                # 按文档顺序拼接 next_node 的全部 <w:t>，只取最后一个会把前面的
+                # 非空文字（例如 <w:t>c</w:t><w:t>d</w:t> 里的 c）丢掉
+                next_text = "".join(self._text_values(next_node))
+                if not next_text:
+                    break
+                if any(
+                    text.get("xml:space") == "preserve"
+                    for text in self._find_texts(next_node)
+                ):
                     current_t["xml:space"] = "preserve"
-                current_t.string += next_t.get_text()
+                current_t.string += next_text
                 j += 1
             new_children.append(merged_run)
             i = j  # 跳过已处理的节点

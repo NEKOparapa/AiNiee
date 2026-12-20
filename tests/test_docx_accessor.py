@@ -178,6 +178,31 @@ class DocxAccessorMergeTest(unittest.TestCase):
         self.assertEqual(len(content.find_all("w:unknownChild")), 1)
         self.assertEqual(self.read_items(body), ["T", "his is a test"])
 
+    def test_bold_split_word_with_multiple_text_nodes_in_next_run(self):
+        # 后续 run 内含多个非空 <w:t>（c、d），合并时必须按顺序全部保留，
+        # 不能只取最后一个节点而把前面的 c 丢掉（修复前会得到 "abd"）
+        body = (
+            '<w:r><w:rPr><w:b/></w:rPr><w:t>ab</w:t></w:r>'
+            '<w:r><w:t>c</w:t><w:t>d</w:t></w:r>'
+        )
+        self.assertEqual(self.read_items(body), ["abcd"])
+
+    def test_next_run_with_text_and_empty_text_node_is_merged(self):
+        # 上轮用例不回归：后续 run 是「非空文字 + 尾部空 <w:t/>」
+        body = (
+            '<w:r><w:t>Hel</w:t></w:r>'
+            '<w:r><w:t>lo</w:t><w:t/></w:r>'
+        )
+        self.assertEqual(self.read_items(body), ["Hello"])
+
+    def test_next_run_with_leading_empty_text_node_keeps_order(self):
+        # 后续 run 第一个 <w:t> 为空、第二个有文字：文字不能丢，顺序也要正确
+        body = (
+            '<w:r><w:t>ab</w:t></w:r>'
+            '<w:r><w:t/><w:t>cd</w:t></w:r>'
+        )
+        self.assertEqual(self.read_items(body), ["abcd"])
+
     def test_issue_attachment_paragraph_round_trip(self):
         # 复刻 issue 附件 test_do.docx 中的典型段落：制表符 + 粗体 T + 斜体拆分单词，
         # 合并后应得到完整的一整句，且制表符不丢失
