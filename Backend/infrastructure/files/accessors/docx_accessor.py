@@ -1,5 +1,6 @@
 import zipfile
 from pathlib import Path
+from string import ascii_letters, digits
 
 from bs4 import BeautifulSoup, NavigableString, PageElement, Tag
 
@@ -7,6 +8,12 @@ from Backend.infrastructure.files.accessors import zip_util as ZipUtil
 
 
 class DocxAccessor:
+
+    _WORD_JOIN_CHARS = frozenset(ascii_letters + digits + "'’-")
+    _NON_TEXT_TAGS = frozenset({
+        "br", "tab", "cr", "drawing", "object", "pict",
+        "footnoteReference", "endnoteReference", "fldChar", "instrText",
+    })
 
     def read_content(self, source_file_path: Path):
         with zipfile.ZipFile(source_file_path) as zipf:
@@ -27,19 +34,59 @@ class DocxAccessor:
             source_file_path, write_file_path, {"word/document.xml": str(content)}
         )
 
+    def _local_name(self, tag: Tag) -> str:
+        return tag.name.split(":")[-1] if tag.name else ""
+
+    def _find_texts(self, run: Tag):
+        return run.find_all(lambda tag: self._local_name(tag) == "t")
+
     def _get_style(self, run: Tag):
-        rpr = run.find("w:rPr")
+        rpr = run.find("w:rPr") or run.find("rPr")
         if not rpr:
             return {}
         return {
-            tag.name: tag.attrs for tag in rpr.find_all(recursive=False)
+            self._local_name(tag): tag.attrs for tag in rpr.find_all(recursive=False)
         }
 
     def _is_tag_of(self, ele: PageElement, tag_name: str):
-        return isinstance(ele, Tag) and ele.name == tag_name
+        return (
+            isinstance(ele, Tag)
+            and self._local_name(ele) == tag_name.split(":")[-1]
+        )
 
     def _is_empty_string(self, ele: PageElement):
         return isinstance(ele, NavigableString) and ele.strip() == ""
+
+    def _get_run_text(self, run: Tag) -> str:
+        return "".join(text.get_text() for text in self._find_texts(run))
+
+    def _boundary_joins_word(self, prev_text: str, next_text: str) -> bool:
+        # 仅处理 ASCII 单词内部的分割，避免把没有空格的汉字/假名等连成一条
+        if not prev_text or not next_text:
+            return False
+        return prev_text[-1] in self._WORD_JOIN_CHARS and next_text[0] in self._WORD_JOIN_CHARS
+
+    def _has_special_content(self, run: Tag) -> bool:
+        return any(
+            self._local_name(tag) in self._NON_TEXT_TAGS
+            for tag in run.find_all(True)
+        )
+
+    def _text_can_move_out(self, run: Tag) -> bool:
+        # 只有当换行、制表符等非文本内容都在文字之前时，才能把文字挪到下一个 run，
+        # 否则会改变原有顺序
+        seen_text = False
+        for child in run.children:
+            if not isinstance(child, Tag):
+                continue
+            name = self._local_name(child)
+            if name == "rPr":
+                continue
+            if name == "t":
+                seen_text = True
+            elif seen_text:
+                return False
+        return True
 
     def _merge_adjacent_same_style_run(self, paragraph: Tag):
 
@@ -61,32 +108,69 @@ class DocxAccessor:
                 i += 1
                 continue
             # 如果是 run 节点，但是没有文本内容也直接保留
-            elif not (current_text := current.find("w:t")) or current_text.string is None:
+            elif not (current_texts := self._find_texts(current)) or current_texts[0].string is None:
                 new_children.append(current)
                 i += 1
                 continue
 
-            # 如果是run节点，尝试合并后续相同格式的run
+            # 如果是run节点，尝试合并后续格式相同、或属于同一个单词的run
             merged_run = current
             j = i + 1
             while j < n:
                 next_node = child_nodes[j]
 
                 # 遇到其他类型节点，停止合并
-                if not self._is_tag_of(current, "r"):
+                if not self._is_tag_of(next_node, "r"):
+                    break
+                # 带有换行、制表符、图片、脚注等非纯文本内容的run不参与合并，避免丢失内容
+                if self._has_special_content(next_node):
+                    break
+                next_texts = self._find_texts(next_node)
+                if len(next_texts) != 1 or next_texts[0].string is None:
                     break
 
-                # 格式相同则合并文本内容
-                if self._get_style(merged_run) == self._get_style(next_node):
-                    current_t = merged_run.find("w:t")
-                    next_t = next_node.find("w:t")
-                    if next_t:
-                        if next_t.get("xml:space") == "preserve":
-                            current_t["xml:space"] = "preserve"
-                        current_t.string += next_t.get_text()
-                    j += 1
-                else:
+                next_t = next_texts[0]
+                # 换行、制表符等非文本内容位于文字之后时，继续合并会打乱顺序，停止
+                if self._has_special_content(merged_run) and not self._text_can_move_out(
+                    merged_run
+                ):
                     break
+                same_style = self._get_style(merged_run) == self._get_style(next_node)
+                # 格式不同，但分界点落在单词内部（例如首字母单独加粗）时也要合并，
+                # 否则同一个单词会被拆成多个待翻译条目
+                if not same_style and not self._boundary_joins_word(
+                    self._get_run_text(merged_run), self._get_run_text(next_node)
+                ):
+                    break
+
+                if not same_style and len(self._get_run_text(next_node)) > len(
+                    self._get_run_text(merged_run)
+                ):
+                    if not self._has_special_content(merged_run) or self._text_can_move_out(
+                        merged_run
+                    ):
+                        # 合并后沿用文字更多的那一段的格式：把当前文字并入下一个 run，
+                        # 当前 run 里若只有换行、制表符等非文本内容则原地保留
+                        if any(
+                            text.get("xml:space") == "preserve"
+                            for text in self._find_texts(merged_run)
+                        ):
+                            next_t["xml:space"] = "preserve"
+                        next_t.string = self._get_run_text(merged_run) + next_t.get_text()
+                        for text in self._find_texts(merged_run):
+                            text.extract()
+                        # 换行、制表符等非文本内容留在原来的 run 中，不能丢
+                        if self._has_special_content(merged_run):
+                            new_children.append(merged_run)
+                        merged_run = next_node
+                        j += 1
+                        continue
+
+                current_t = self._find_texts(merged_run)[-1]
+                if next_t.get("xml:space") == "preserve":
+                    current_t["xml:space"] = "preserve"
+                current_t.string += next_t.get_text()
+                j += 1
             new_children.append(merged_run)
             i = j  # 跳过已处理的节点
 
