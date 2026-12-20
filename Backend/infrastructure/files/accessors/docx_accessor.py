@@ -217,7 +217,17 @@ class DocxAccessor:
                         j += 1
                         continue
 
-                current_t = self._find_texts(merged_run)[-1]
+                # 跳过尾部的空 <w:t/>，否则 current_t.string 为 None 时拼接会抛 TypeError
+                current_t = next(
+                    (
+                        text for text in reversed(self._find_texts(merged_run))
+                        if text.string is not None and text.string != ""
+                    ),
+                    None,
+                )
+                # merged_run 里没有可承接文字的 <w:t> 时不合并，保住原文
+                if current_t is None:
+                    break
                 if next_t.get("xml:space") == "preserve":
                     current_t["xml:space"] = "preserve"
                 current_t.string += next_t.get_text()

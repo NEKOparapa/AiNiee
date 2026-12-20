@@ -38,6 +38,25 @@ class DocxAccessorMergeTest(unittest.TestCase):
         body = '<w:r><w:t>Hello </w:t></w:r><w:r><w:t>World</w:t></w:r>'
         self.assertEqual(self.read_items(body), ["Hello World"])
 
+    def test_empty_trailing_text_node_does_not_break_merge(self):
+        # 首个 run 的文字后面还跟着一个空 <w:t/>，后续同格式 run 仍要能安全合并，
+        # 修复前这里会取到空节点并抛 TypeError
+        body = '<w:r><w:t>Hel</w:t><w:t/></w:r><w:r><w:t>lo</w:t></w:r>'
+        self.assertEqual(self.read_items(body), ["Hello"])
+
+    def test_empty_trailing_text_node_keeps_space_preserve(self):
+        body = (
+            '<w:r><w:t>Hello </w:t><w:t/></w:r>'
+            '<w:r><w:t xml:space="preserve">World</w:t></w:r>'
+        )
+        content = self._read_content(body)
+        texts = [
+            t for t in content.find_all("w:t")
+            if isinstance(t.string, str) and t.string.strip()
+        ]
+        self.assertEqual([str(t.string) for t in texts], ["Hello World"])
+        self.assertEqual(texts[0].get("xml:space"), "preserve")
+
     def test_cjk_runs_with_different_style_stay_separate(self):
         body = (
             '<w:r><w:rPr><w:b/></w:rPr><w:t>\u6d4b\u8bd5</w:t></w:r>'
