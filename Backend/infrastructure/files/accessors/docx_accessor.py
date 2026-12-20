@@ -49,6 +49,13 @@ class DocxAccessor:
             child for child in run.children if self._is_tag_of(child, "t")
         ]
 
+    def _last_non_empty_text(self, run: Tag):
+        # 取 run 里最后一个真正承载文字的 <w:t>，跳过尾部/中间的空 <w:t/>
+        for text in reversed(self._find_texts(run)):
+            if text.string is not None and text.string != "":
+                return text
+        return None
+
     def _get_style(self, run: Tag):
         rpr = run.find("w:rPr") or run.find("rPr")
         if not rpr:
@@ -176,11 +183,12 @@ class DocxAccessor:
                     next_node
                 ):
                     break
-                next_texts = self._find_texts(next_node)
-                if len(next_texts) != 1 or next_texts[0].string is None:
+                # 允许尾部/中间的空 <w:t/>，取最后一个非空 <w:t> 作为承接节点；
+                # 没有任何非空文字时保持不合并
+                next_t = self._last_non_empty_text(next_node)
+                if next_t is None:
                     break
 
-                next_t = next_texts[0]
                 # 换行、制表符等非文本内容位于文字之后时，继续合并会打乱顺序，停止
                 if self._has_special_content(merged_run) and not self._text_can_move_out(
                     merged_run
@@ -218,13 +226,7 @@ class DocxAccessor:
                         continue
 
                 # 跳过尾部的空 <w:t/>，否则 current_t.string 为 None 时拼接会抛 TypeError
-                current_t = next(
-                    (
-                        text for text in reversed(self._find_texts(merged_run))
-                        if text.string is not None and text.string != ""
-                    ),
-                    None,
-                )
+                current_t = self._last_non_empty_text(merged_run)
                 # merged_run 里没有可承接文字的 <w:t> 时不合并，保住原文
                 if current_t is None:
                     break

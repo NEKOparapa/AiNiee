@@ -57,6 +57,46 @@ class DocxAccessorMergeTest(unittest.TestCase):
         self.assertEqual([str(t.string) for t in texts], ["Hello World"])
         self.assertEqual(texts[0].get("xml:space"), "preserve")
 
+    def test_next_run_with_empty_trailing_text_node_is_merged(self):
+        # 后续 run 是「非空文字 + 尾部空 <w:t/>」，仍要取非空节点承接，不能放弃合并
+        body = (
+            '<w:r><w:t>Hel</w:t></w:r>'
+            '<w:r><w:t>lo</w:t><w:t/></w:r>'
+        )
+        self.assertEqual(self.read_items(body), ["Hello"])
+
+    def test_bold_first_letter_with_empty_trailing_text_node_is_not_split(self):
+        body = (
+            '<w:r><w:rPr><w:b/></w:rPr><w:t>T</w:t></w:r>'
+            '<w:r><w:t>his is a test</w:t><w:t/></w:r>'
+        )
+        self.assertEqual(self.read_items(body), ["This is a test"])
+
+    def test_bold_first_letter_with_empty_trailing_text_node_keeps_space(self):
+        body = (
+            '<w:r><w:rPr><w:b/></w:rPr><w:t>T</w:t></w:r>'
+            '<w:r><w:t xml:space="preserve">his is </w:t><w:t/></w:r>'
+            '<w:r><w:t>a test</w:t></w:r>'
+        )
+        content = self._read_content(body)
+        texts = [
+            t for t in content.find_all("w:t")
+            if isinstance(t.string, str) and t.string.strip()
+        ]
+        self.assertEqual([str(t.string) for t in texts], ["This is a test"])
+        self.assertEqual(texts[0].get("xml:space"), "preserve")
+
+    def test_next_run_with_only_empty_text_node_is_not_merged(self):
+        # 后续 run 只有一个空 <w:t/>，没有可承接的文字，保守地不合并
+        body = (
+            '<w:r><w:rPr><w:b/></w:rPr><w:t>T</w:t></w:r>'
+            '<w:r><w:t/></w:r>'
+            '<w:r><w:t>his is a test</w:t></w:r>'
+        )
+        content = self._read_content(body)
+        self.assertEqual(len(content.find_all("w:t")), 3)
+        self.assertEqual(self.read_items(body), ["T", "his is a test"])
+
     def test_cjk_runs_with_different_style_stay_separate(self):
         body = (
             '<w:r><w:rPr><w:b/></w:rPr><w:t>\u6d4b\u8bd5</w:t></w:r>'
