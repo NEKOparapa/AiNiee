@@ -106,6 +106,16 @@ class DocxAccessorMergeTest(unittest.TestCase):
             self.read_items(body), ["\u6d4b\u8bd5", "\u6587\u672c"]
         )
 
+    def test_cjk_runs_with_multiple_text_nodes_stay_separate(self):
+        # 汉字之间没有单词边界，即使后续 run 更长、含多个 <w:t> 也不能拼成一条
+        body = (
+            '<w:r><w:rPr><w:b/></w:rPr><w:t>\u6d4b</w:t></w:r>'
+            '<w:r><w:t>\u8bd5</w:t><w:t>\u6587\u672c</w:t></w:r>'
+        )
+        self.assertEqual(
+            self.read_items(body), ["\u6d4b", "\u8bd5", "\u6587\u672c"]
+        )
+
     def test_tab_before_split_word_is_preserved(self):
         body = (
             '<w:r><w:tab/><w:t>T</w:t></w:r>'
@@ -177,6 +187,29 @@ class DocxAccessorMergeTest(unittest.TestCase):
         content = self._read_content(body)
         self.assertEqual(len(content.find_all("w:unknownChild")), 1)
         self.assertEqual(self.read_items(body), ["T", "his is a test"])
+
+    def test_bold_letter_with_multiple_text_nodes_in_next_run_is_one_item(self):
+        # 第 5 轮 P2：后续 run 是「h」+「is」两个 <w:t>，合并时必须全部拍平到
+        # 同一个承接节点，否则读取端会得到 ["Th", "is"] 两条条目
+        body = (
+            '<w:r><w:rPr><w:b/></w:rPr><w:t>T</w:t></w:r>'
+            '<w:r><w:t>h</w:t><w:t>is</w:t></w:r>'
+        )
+        self.assertEqual(self.read_items(body), ["This"])
+
+    def test_bold_letter_flatten_keeps_space_preserve(self):
+        # 拍平多个 <w:t> 时，任意一个带 xml:space="preserve" 都要沿用到承接节点
+        body = (
+            '<w:r><w:rPr><w:b/></w:rPr><w:t>T</w:t></w:r>'
+            '<w:r><w:t xml:space="preserve">h</w:t><w:t>is is a test</w:t></w:r>'
+        )
+        content = self._read_content(body)
+        texts = [
+            t for t in content.find_all("w:t")
+            if isinstance(t.string, str) and t.string.strip()
+        ]
+        self.assertEqual([str(t.string) for t in texts], ["This is a test"])
+        self.assertEqual(texts[0].get("xml:space"), "preserve")
 
     def test_bold_split_word_with_multiple_text_nodes_in_next_run(self):
         # 后续 run 内含多个非空 <w:t>（c、d），合并时必须按顺序全部保留，

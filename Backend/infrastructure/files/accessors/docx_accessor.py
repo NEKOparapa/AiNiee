@@ -107,6 +107,25 @@ class DocxAccessor:
     def _get_run_text(self, run: Tag) -> str:
         return "".join(text.get_text() for text in self._find_texts(run))
 
+    def _flatten_run_texts(self, run: Tag, prefix: str):
+        # 把 run 的直接子级 <w:t> 全部拍平到一个承接节点上：prefix 拼在第一个
+        # 非空 <w:t> 之前，其余 <w:t> 的文字按文档顺序追加，原节点逐个 extract。
+        # 只处理 _find_texts 返回的直接子级 <w:t>，其他子元素保持原位。
+        texts = self._find_texts(run)
+        anchor = self._first_non_empty_text(run)
+        if anchor is None:
+            return None
+        if any(text.get("xml:space") == "preserve" for text in texts):
+            anchor["xml:space"] = "preserve"
+        merged = prefix + "".join(
+            "" if text.string is None else text.string for text in texts
+        )
+        for text in texts:
+            if text is not anchor:
+                text.extract()
+        anchor.string = merged
+        return anchor
+
     def _boundary_joins_word(self, prev_text: str, next_text: str) -> bool:
         # 仅处理 ASCII 单词内部的分割，避免把没有空格的汉字/假名等连成一条
         if not prev_text or not next_text:
@@ -246,21 +265,22 @@ class DocxAccessor:
                     ):
                         # 合并后沿用文字更多的那一段的格式：把当前文字并入下一个 run，
                         # 当前 run 里若只有换行、制表符等非文本内容则原地保留
-                        # 必须接到 next_node 的第一个非空 <w:t> 上，其余 <w:t> 保持
-                        # 原位不动，否则同一 run 内前面几段文字会排到合并文字之前
-                        next_first_t = self._first_non_empty_text(next_node)
-                        if next_first_t is None:
-                            break
-                        if any(
+                        # next_node 含多个 <w:t> 时必须全部按顺序拍平到一个节点上，
+                        # 否则同一 run 内的文字会被打散成多条条目（例如 Th / is）
+                        prefix = self._get_run_text(merged_run)
+                        keep_space = any(
                             text.get("xml:space") == "preserve"
                             for text in self._find_texts(merged_run)
-                        ):
-                            next_first_t["xml:space"] = "preserve"
-                        next_first_t.string = (
-                            self._get_run_text(merged_run) + next_first_t.get_text()
                         )
+                        if self._first_non_empty_text(next_node) is None:
+                            break
                         for text in self._find_texts(merged_run):
                             text.extract()
+                        next_first_t = self._flatten_run_texts(next_node, prefix)
+                        if next_first_t is None:
+                            break
+                        if keep_space:
+                            next_first_t["xml:space"] = "preserve"
                         # 换行、制表符等非文本内容留在原来的 run 中，不能丢
                         if self._has_special_content(merged_run):
                             new_children.append(merged_run)
