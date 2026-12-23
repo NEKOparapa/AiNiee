@@ -31,7 +31,7 @@ from Frontend.platform.macos import about_message, app_menu_title, command_short
 from Frontend.pages.providers.platform_page import PlatformPage
 from Frontend.pages.providers.transcription_page import TranscriptionPage
 from Frontend.pages.providers.image_generation_page import ImageGenerationPage
-from Frontend.pages.media.workspace_page import ImageTranslationPage, AudioTranslationPage, VideoTranslationPage
+from Frontend.pages.media.translation_page import MediaTranslationPage
 from Frontend.pages.logs.log_view_page import LogViewPage
 from Frontend.pages.settings.app_settings_page import AppSettingsPage
 from Frontend.pages.settings.audio_translation_settings_page import AudioTranslationSettingsPage
@@ -382,13 +382,20 @@ class AppFluentWindow(FluentWindow, ConfigMixin, LogMixin, ToastMixin, Base):
         self.navigationInterface.addItemHeader(self.tra("快速开始"), NavigationItemPosition.SCROLL)
         self.edit_view_page = EditViewPage("edit_view_page", self, cache_manager, file_reader)
         self.addSubInterface(self.edit_view_page, FluentIcon.DOCUMENT, self.tra("文本翻译"), NavigationItemPosition.SCROLL)
-        self.image_translation_page = ImageTranslationPage(parent=self)
-        self.audio_translation_page = AudioTranslationPage(parent=self)
-        self.video_translation_page = VideoTranslationPage(parent=self)
-        self.media_pages = (self.image_translation_page, self.audio_translation_page, self.video_translation_page)
-        self.addSubInterface(self.image_translation_page, FluentIcon.PHOTO, self.tra("图片翻译"), NavigationItemPosition.SCROLL)
-        self.addSubInterface(self.audio_translation_page, FluentIcon.MUSIC, self.tra("音频翻译"), NavigationItemPosition.SCROLL)
-        self.addSubInterface(self.video_translation_page, FluentIcon.VIDEO, self.tra("视频翻译"), NavigationItemPosition.SCROLL)
+        self.media_translation_page = MediaTranslationPage(parent=self)
+        self.media_translation_page.documentRequested.connect(self._open_media_document)
+        self.media_pages = (self.media_translation_page,)
+        self.addSubInterface(self.media_translation_page, FluentIcon.MEDIA, self.tra("媒体翻译"), NavigationItemPosition.SCROLL)
+
+    def _open_media_document(self, path):
+        page = self.edit_view_page
+        self.switchTo(page)
+        start = page.startup_page
+        if (self.stackedWidget.currentWidget() is page and page.top_stacked_widget.currentWidget() is start
+                and start.drag_card.isEnabled() and Base.work_status == Base.STATUS.IDLE):
+            start.drag_card.dragDropArea.update_path(path)
+        else:
+            self.info_toast(self.tra("文本翻译"), self.tra("请先返回文本翻译起始页，再导入新文件。"))
 
     # 添加任务设置
     def add_task_setting_pages(self) -> None:

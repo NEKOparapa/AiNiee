@@ -9,7 +9,7 @@ from uuid import uuid4
 from PyQt5.QtCore import Qt, QThread, QTimer, pyqtSignal
 from PyQt5.QtWidgets import (QAbstractItemView, QFileDialog, QFrame, QHeaderView, QHBoxLayout,
     QSplitter, QStackedWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
-from qfluentwidgets import (Action, CaptionLabel, ComboBox, FluentIcon, IconWidget,
+from qfluentwidgets import (Action, ComboBox, FluentIcon, IconWidget,
     MessageBox, PrimaryPushButton, RoundMenu, SearchLineEdit, SimpleCardWidget,
     SingleDirectionScrollArea, StateToolTip, StrongBodyLabel, TransparentPushButton, TreeWidget)
 
@@ -17,7 +17,6 @@ from Frontend.core.config import ConfigMixin
 from Frontend.core.media_task_config import read_media_export_settings
 from Frontend.components.toast import ToastMixin
 from Frontend.services.media_client import MediaClient
-from Frontend.pages.media.start_page import MediaStartPage
 from Frontend.pages.media.monitoring_panel import MediaMonitoringPanel
 from Frontend.pages.media.workflow_header import MediaWorkflowHeader
 from Frontend.pages.media.workflow_selector import MediaWorkflowSelector
@@ -50,6 +49,11 @@ class MediaWorker(QThread):
 
 
 class MediaWorkspacePage(QFrame, ConfigMixin, ToastMixin):
+    workspaceOpened = pyqtSignal()
+    backRequested = pyqtSignal()
+    workspaceDeleted = pyqtSignal(str)
+    busyChanged = pyqtSignal(bool)
+
     def __init__(self, name, kind, parent=None, backend=None):
         super().__init__(parent)
         self.setObjectName(name)
@@ -59,9 +63,6 @@ class MediaWorkspacePage(QFrame, ConfigMixin, ToastMixin):
         self._worker = None
         self._load_tooltip = None
         self._aux_workers = []
-        self._history_worker = None
-        self._history_revision = 0
-        self._disposed = False
         self._dirty = False
         self._pending_edits = {}
         self._pending_generation_options = {}
@@ -101,47 +102,20 @@ class MediaWorkspacePage(QFrame, ConfigMixin, ToastMixin):
 
     def _set_status(self, text):
         self._status_message = str(text or "")
-        summary = self._brief_message(self._status_message)
-        self.status_label.setText(summary)
-        self.status_label.setToolTip(self._status_message if summary != self._status_message else "")
         self.monitoring.set_status(self._status_message)
-        self._refresh_status_visibility()
 
     def _refresh_status_visibility(self, *unused):
-        hide_footer = (self.stack.currentWidget() is self.work_page
-                       or self._worker is not None and self._worker.loading)
-        self.status_label.setVisible(bool(self._status_message) and not hide_footer)
         if self.kind == "video":
-            proofreading = (self.stack.currentWidget() is self.work_page
-                            and self.workflow_stack.currentWidget() is self.proofreading_page)
+            proofreading = self.workflow_stack.currentWidget() is self.proofreading_page
             self.workflow_header.subtitle_table_button.setVisible(proofreading)
             if not proofreading:
                 self.preview.set_subtitle_table_visible(False, animated=False)
 
     def _build_ui(self):
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(0)
-        self.stack = QStackedWidget(self)
-        outer.addWidget(self.stack, 1)
-        self.start_page = MediaStartPage(self.kind, self)
-        self.start_page.layout().setContentsMargins(24, 24, 24, 20)
-        self.drop_card = self.start_page.drop_card
-        self.pick_files = self.start_page.pick_files
-        self.pick_folder = self.start_page.pick_folder
-        self.history_list = self.start_page.history_list
-        self.drop_card.pathsDropped.connect(self.import_paths)
-        self.pick_files.clicked.connect(self._choose_files)
-        self.pick_folder.clicked.connect(self._choose_folder)
-        self.history_list.itemDoubleClicked.connect(lambda item: self.load_workspace(item.data(Qt.UserRole)))
-        self.start_page.deleteRequested.connect(self._delete_workspace)
-        self.stack.addWidget(self.start_page)
-
-        self.work_page = QWidget(self)
-        work = QVBoxLayout(self.work_page)
+        work = QVBoxLayout(self)
         work.setContentsMargins(0, 0, 0, 0)
         work.setSpacing(0)
-        self.workflow_header = MediaWorkflowHeader(self.work_page)
+        self.workflow_header = MediaWorkflowHeader(self)
         self.back_button = self.workflow_header.back_button
         self.save_button = self.workflow_header.save_button
         self.export_button = self.workflow_header.export_button
@@ -150,26 +124,18 @@ class MediaWorkspacePage(QFrame, ConfigMixin, ToastMixin):
         self.workflow_header.exportRequested.connect(self._export)
         self.workflow_header.stepChanged.connect(self._switch_workflow_page)
         work.addWidget(self.workflow_header)
-        self.workflow_stack = QStackedWidget(self.work_page)
+        self.workflow_stack = QStackedWidget(self)
         work.addWidget(self.workflow_stack, 1)
         self._build_translation_page()
         self._build_proofreading_page()
         self.workflow_stack.addWidget(self.translation_page)
         self.workflow_stack.addWidget(self.proofreading_page)
         self.workflow_header.set_current_step("translation")
-        self.stack.addWidget(self.work_page)
-
-        self.status_label = CaptionLabel("", self)
-        self.status_label.setWordWrap(True)
-        self.status_label.setContentsMargins(24, 6, 24, 8)
-        self.status_label.hide()
-        outer.addWidget(self.status_label)
-        self.stack.currentChanged.connect(self._refresh_status_visibility)
         self.workflow_stack.currentChanged.connect(self._refresh_status_visibility)
         self._refresh_metrics()
 
     def _build_translation_page(self):
-        self.translation_page = QWidget(self.work_page)
+        self.translation_page = QWidget(self)
         layout = QVBoxLayout(self.translation_page)
         layout.setContentsMargins(0, 12, 0, 20)
         layout.setSpacing(16)
@@ -183,7 +149,7 @@ class MediaWorkspacePage(QFrame, ConfigMixin, ToastMixin):
         body = QVBoxLayout(content)
         body.setContentsMargins(24, 12, 24, 8)
         body.setSpacing(16)
-        self.monitoring = MediaMonitoringPanel(content)
+        self.monitoring = MediaMonitoringPanel(content, kind=self.kind)
         body.addWidget(self.monitoring)
 
         self.workflow_selector = None
@@ -247,7 +213,7 @@ class MediaWorkspacePage(QFrame, ConfigMixin, ToastMixin):
             self.target_combo.currentIndexChanged.connect(self._generation_preferences_changed)
 
     def _build_proofreading_page(self):
-        self.proofreading_page = QWidget(self.work_page)
+        self.proofreading_page = QWidget(self)
         layout = QVBoxLayout(self.proofreading_page)
         layout.setContentsMargins(0, 12, 0, 0)
         layout.setSpacing(0)
@@ -403,27 +369,9 @@ class MediaWorkspacePage(QFrame, ConfigMixin, ToastMixin):
             return
         self.run_stages(stages)
 
-    def showEvent(self, event):
-        super().showEvent(event)
-        if self.stack.currentWidget() is self.start_page and not self.busy:
-            QTimer.singleShot(0, self._load_history)
-
-    def _choose_files(self):
-        filter_ = {"image": "图片 (*.png *.jpg *.jpeg *.webp)",
-                   "audio": "音频 (*.mp3 *.wav *.flac *.m4a *.ogg *.aac *.opus)",
-                   "video": "视频 (*.mp4 *.mkv *.mov *.avi *.webm *.m4v *.wmv *.flv)"}[self.kind]
-        paths, _ = QFileDialog.getOpenFileNames(self, self.tra("选择文件"), "", filter_)
-        if paths:
-            self.import_paths(paths)
-
-    def _choose_folder(self):
-        path = QFileDialog.getExistingDirectory(self, self.tra("选择文件夹"))
-        if path:
-            self.import_paths([path])
-
     def _set_busy(self, value, *, cancellable=False):
-        for widget in (self.drop_card, self.pick_files, self.pick_folder,
-                       self.history_list, self.back_button,
+        self.busyChanged.emit(value)
+        for widget in (self.back_button,
                        self.save_button, self.translate_button,
                        self.preview_button, self.export_button, self.source_combo, self.target_combo):
             widget.setEnabled(not value)
@@ -467,7 +415,6 @@ class MediaWorkspacePage(QFrame, ConfigMixin, ToastMixin):
     def _start_worker(self, action, completed, label, *, cancellable=False, loading=False):
         if self.busy:
             return False
-        self._history_revision += 1
         self._save_timer.stop()
         worker = MediaWorker(action, self, loading=loading)
         self._worker = worker
@@ -486,6 +433,10 @@ class MediaWorkspacePage(QFrame, ConfigMixin, ToastMixin):
         worker.stageFinished.connect(self._stage_finished)
         if loading:
             def loaded(result):
+                if result.get("workspace_id") and result.get("kind") != self.kind:
+                    self._finish_load_tooltip(False)
+                    self.error_toast(self.tra("打开项目失败"), self.tra("媒体类型与项目不匹配"))
+                    return
                 completed(result)
                 self._finish_load_tooltip(not cancellable or result.get("status") == "success")
 
@@ -512,8 +463,6 @@ class MediaWorkspacePage(QFrame, ConfigMixin, ToastMixin):
             self._set_busy(False)
             self._refresh_metrics()
             self._refresh_status_visibility()
-            if self.isVisible() and self.stack.currentWidget() is self.start_page:
-                QTimer.singleShot(0, self._load_history)
         worker.deleteLater()
 
     def _request_failed(self, message):
@@ -624,51 +573,12 @@ class MediaWorkspacePage(QFrame, ConfigMixin, ToastMixin):
         worker.finished.connect(finished)
         worker.start()
 
-    def _load_history(self):
-        if (self._disposed or self.busy or self._history_worker is not None
-                or not self.isVisible() or self.stack.currentWidget() is not self.start_page):
-            return
-        revision = self._history_revision
-
-        def fetch(worker):
-            return self.client.history(self.kind), self.client.backend.load_config()
-
-        worker = MediaWorker(fetch, self)
-        self._history_worker = worker
-        self._aux_workers.append(worker)
-
-        def current():
-            return (not self._disposed and self._history_worker is worker
-                    and revision == self._history_revision and not self.busy
-                    and self.isVisible() and self.stack.currentWidget() is self.start_page)
-
-        def completed(result):
-            if not current():
-                return
-            history, config = result
-            rows = history if isinstance(history, list) else history.get("workspaces", history.get("items", []))
-            self.start_page.set_history(rows)
-            if not self.workspace:
-                for combo, key in ((self.source_combo, "source_language"), (self.target_combo, "target_language")):
-                    index = combo.findData(config.get(key))
-                    if index >= 0:
-                        combo.setCurrentIndex(index)
-
-        def failed(message):
-            if current():
-                self.error_toast(self.tra("读取项目失败"), self._brief_message(message))
-
-        def finished():
-            if self._history_worker is worker:
-                self._history_worker = None
-            self._finish_aux(worker)
-            if revision != self._history_revision:
-                QTimer.singleShot(0, self._load_history)
-
-        worker.completed.connect(completed)
-        worker.failed.connect(failed)
-        worker.finished.connect(finished)
-        worker.start()
+    def set_default_languages(self, config):
+        if not self.workspace and not self.busy:
+            for combo, key in ((self.source_combo, "source_language"), (self.target_combo, "target_language")):
+                index = combo.findData(config.get(key))
+                if index >= 0:
+                    combo.setCurrentIndex(index)
 
     def import_paths(self, paths):
         if paths:
@@ -694,7 +604,7 @@ class MediaWorkspacePage(QFrame, ConfigMixin, ToastMixin):
         self._start_worker(lambda worker: self.client.load(identifier), self._loaded,
                            self.tra("正在恢复项目…"), loading=True)
 
-    def _delete_workspace(self, identifier, title):
+    def delete_workspace(self, identifier, title):
         if self.busy:
             return
         content = self.tra("删除项目“{}”？").format(title)
@@ -712,7 +622,7 @@ class MediaWorkspacePage(QFrame, ConfigMixin, ToastMixin):
             if not isinstance(result, dict) or result.get("status") != "deleted" or result.get("workspace_id") != identifier:
                 self._request_failed(self.tra("未能确认项目删除结果，请重新进入页面查看。"))
                 return
-            self.start_page.remove_history(identifier)
+            self.workspaceDeleted.emit(identifier)
             if self.workspace and self.workspace["workspace_id"] == identifier:
                 self.workspace = None
                 self._dirty = False
@@ -736,8 +646,8 @@ class MediaWorkspacePage(QFrame, ConfigMixin, ToastMixin):
         self.file_search.clear()
         self._apply_workspace(workspace)
         self._switch_workflow_page("translation")
-        self.stack.setCurrentWidget(self.work_page)
         self._set_status("")
+        self.workspaceOpened.emit()
         if workspace.get("status") in ("partial", "failed", "cancelled") or not workspace.get("persisted", True):
             self._show_report(workspace.get("status", "success"), workspace.get("report", {}))
 
@@ -822,20 +732,14 @@ class MediaWorkspacePage(QFrame, ConfigMixin, ToastMixin):
     def _refresh_metrics(self, *unused):
         files = list((self.workspace or {}).get("model", {}).get("files", {}).values())
         generation = self.kind == "image" and self._image_mode() == "generation"
-        completed = total = recognized = 0
+        completed = total = 0
         for file in files:
-            extra = file.get("extra", {})
-            items = file.get("items", [])
-            recognition = extra.get("transcription", {}) if self.kind in ("audio", "video") else {}
-            identified = recognition.get("status") == "complete"
-            if self.kind in ("audio", "video") and not extra.get("transcription_checkpoint"):
-                identified = identified or any(str(item.get("source_text", "")).strip() for item in items)
-            recognized += bool(identified)
             if generation:
                 state = self._generation_status(file)
                 total += 1
                 completed += state == "complete"
             else:
+                items = file.get("items", [])
                 candidates = [item for item in items if item.get("translation_status", 0) in (0, 1, 2)]
                 total += len(candidates)
                 completed += sum(item.get("translation_status") in (1, 2)
@@ -850,7 +754,7 @@ class MediaWorkspacePage(QFrame, ConfigMixin, ToastMixin):
         if not stage:
             stage = "已完成" if total and completed == total else "待继续" if completed else "待开始"
         elapsed = time.monotonic() - self._run_started if running else self._run_elapsed
-        self.monitoring.set_metrics(completed=completed, total=total, files=len(files), recognized=recognized,
+        self.monitoring.set_metrics(completed=completed, total=total, files=len(files),
                                     elapsed=elapsed, stage=self.tra(stage), status=self._status_message,
                                     running=running, generation=generation)
         self._refresh_workflow()
@@ -1173,8 +1077,7 @@ class MediaWorkspacePage(QFrame, ConfigMixin, ToastMixin):
             return
         self.prepare_to_leave()
         self._set_status("")
-        self.stack.setCurrentWidget(self.start_page)
-        self._load_history()
+        self.backRequested.emit()
 
     def prepare_to_leave(self):
         stop = getattr(self.preview, "stop_playback", None)
@@ -1184,7 +1087,7 @@ class MediaWorkspacePage(QFrame, ConfigMixin, ToastMixin):
 
     def prepare_to_close(self):
         if self.busy or self._aux_workers:
-            message = ("请等待项目加载完成后再退出。" if self.stack.currentWidget() is self.start_page
+            message = ("请等待项目加载完成后再退出。" if self._worker and self._worker.loading
                        else "请先停止并等待结果保存后再退出。")
             self.warning_toast(self.tra("正在处理媒体项目"), self.tra(message))
             return False
@@ -1195,9 +1098,7 @@ class MediaWorkspacePage(QFrame, ConfigMixin, ToastMixin):
         return self.prepare_to_leave()
 
     def cleanup(self):
-        self._disposed = True
         self._close_load_tooltip()
-        self._history_revision += 1
         self._save_timer.stop()
         self._progress_timer.stop()
         self._metrics_timer.stop()

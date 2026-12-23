@@ -16,7 +16,7 @@ class MediaMonitoringPanel(QWidget, ConfigMixin):
     CARD_HEIGHT = 176
     SPACING = 8
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, kind):
         super().__init__(parent)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self._columns = 0
@@ -43,7 +43,14 @@ class MediaMonitoringPanel(QWidget, ConfigMixin):
         )
         self.files_card = self._dashboard("项目文件数", FluentIcon.FOLDER)
         self.elapsed_card = self._dashboard("本次用时", FluentIcon.STOP_WATCH)
-        self.recognized_card = self._dashboard("已识别文件", FluentIcon.COMPLETED)
+        type_name, type_icon = {
+            "image": ("图片", FluentIcon.PHOTO),
+            "audio": ("音频", FluentIcon.MUSIC),
+            "video": ("视频", FluentIcon.VIDEO),
+        }[kind]
+        self.file_type_card = DashboardCard(self.tra("文件类型"), self.tra(type_name), "", type_icon, self)
+        self.file_type_card.unitLabel.hide()
+        self._font_size(self.file_type_card.valueLabel, 26)
         self.status_card = DashboardCard(self.tra("任务状态"), "", "", FluentIcon.INFO, self)
         self.status_card.unitLabel.hide()
         while self.status_card.valueLayout.count():
@@ -61,7 +68,7 @@ class MediaMonitoringPanel(QWidget, ConfigMixin):
         self.status_card.valueLabel.setFont(status_font)
         self._cards = (
             self.progress_card, self.counts_card, self.files_card,
-            self.elapsed_card, self.recognized_card, self.status_card,
+            self.elapsed_card, self.file_type_card, self.status_card,
         )
         for card in self._cards:
             card.setFixedHeight(self.CARD_HEIGHT)
@@ -117,7 +124,7 @@ class MediaMonitoringPanel(QWidget, ConfigMixin):
         card.set_unit(unit)
         card.setToolTip(f"{value:,}{self.tra(' 个文件')}")
 
-    def set_metrics(self, *, completed=0, total=0, files=0, recognized=0,
+    def set_metrics(self, *, completed=0, total=0, files=0,
                     elapsed=0, stage="", status="", running=False, generation=False):
         """Apply observed counts and elapsed seconds without starting any work."""
         total = self._count(total)
@@ -130,8 +137,6 @@ class MediaMonitoringPanel(QWidget, ConfigMixin):
         self.counts_card.setToolTip(
             f"{self.tra('已完成')} {completed:,} / {total:,} {self.tra(unit)}")
         self._set_count(self.files_card, self._count(files))
-        self.recognized_card.titleLabel.setText(self.tra("已生成译图" if generation else "已识别文件"))
-        self._set_count(self.recognized_card, completed if generation else self._count(recognized))
 
         try:
             seconds = float(elapsed)
@@ -195,7 +200,7 @@ class MediaMonitoringPanel(QWidget, ConfigMixin):
             positions = (
                 (self.progress_card, 0, 0, 1), (self.counts_card, 0, 1, 2),
                 (self.files_card, 0, 3, 1), (self.elapsed_card, 1, 0, 1),
-                (self.recognized_card, 1, 1, 1), (self.status_card, 1, 2, 2),
+                (self.file_type_card, 1, 1, 1), (self.status_card, 1, 2, 2),
             )
             self._rows = 2
         else:

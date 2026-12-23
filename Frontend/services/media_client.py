@@ -1,4 +1,4 @@
-"""Explicit media workspace operations shared by the two independent pages."""
+"""Media workspace operations shared by the start page and project views."""
 from urllib.parse import quote
 
 
@@ -17,8 +17,9 @@ class MediaClient:
             raise ValueError("媒体预览地址无效")
         return self.backend.url + path
 
-    def history(self, kind):
-        return self.backend.request("GET", "/api/v2/media", params={"kind": kind})
+    def history(self, kind=None):
+        params = {"kind": kind} if kind else {"limit": 100}
+        return self.backend.request("GET", "/api/v2/media", params=params)
 
     def load(self, workspace_id):
         return self.backend.request("GET", "/api/v2/media/" + quote(workspace_id, safe=""))

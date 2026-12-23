@@ -147,7 +147,7 @@ The linked tutorials are currently in Chinese.
 ## Feature Description[![](https://raw.githubusercontent.com/aregtech/areg-sdk/master/docs/img/pin.svg)](#feature-description)
 </summary>
 
-The links below open the corresponding Wiki articles, organized by the current application menus. Wiki articles are currently in Chinese.
+In Quick Start, use **Text Translation** for documents and existing subtitle files. **Media Translation** automatically opens the right workspace for images, audio, or video. For mixed folders, choose which group to open first. The linked Wiki articles are in Chinese.
 
 | Translation type | What it does | Guide |
 | --- | --- | --- |
