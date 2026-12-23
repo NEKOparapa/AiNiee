@@ -1,5 +1,5 @@
 # Desktop client connecting to an already running backend. Python 3.12+.
-PyQt5>=5.15.11
+PyQt5==5.15.11
 PyQt-Fluent-Widgets[full]~=1.10.0
 pyobjc-framework-Cocoa>=12.2.1; sys_platform == "darwin"
 httpx[http2]>=0.28.1
