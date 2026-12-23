@@ -36,10 +36,11 @@
 
 ## 项目推荐 ✨
 
-* [**ReaDreamAI**](https://github.com/NEKOparapa/ReaDreamAI)（作者：NEKOparapa） - 阅你所想，绘你所梦，从一个想法到一本完整的精彩小说。ReaDreamAI为你包办写作、插图与视频。
-* [**AiNiee-Next**](https://github.com/ShadowLoveElysia/AiNiee-Next)（作者：ShadowLoveElysia） - 针对 AiNiee 核心逻辑进行工程化重构的命令行版本，引入 uv 与运行时稳定性优化，适合长时间挂机、服务器部署及自动化工作流。
-* [**ainiee-translate-skill**](https://github.com/xuanji86/ainiee-translate-skill)（作者：xuanji86） - 独立、Agent 原生的小说翻译系统（任意源 → 目标语言，不限中译）
+* [**Purin**](https://github.com/NEKOparapa/Purin)（作者：NEKOparapa） - 一个逐渐理解你的跨设备个人Agent
 
+* [**AiNiee-Next**](https://github.com/ShadowLoveElysia/AiNiee-Next)（作者：ShadowLoveElysia） - 基于大语言模型的批量翻译工具，支持小说、电子书、文档、字幕、游戏文本以及实时音视频字幕的处理。
+* [**ainiee-translate-skill**](https://github.com/xuanji86/ainiee-translate-skill)（作者：xuanji86） - Agent 原生的长篇翻译管线 —— 让编码 agent 本身当翻译引擎，端到端译完一本书。
+* [**ReaDreamAI**](https://github.com/NEKOparapa/ReaDreamAI)（作者：NEKOparapa） - 阅你所想，绘你所梦，从一个想法到一本完整的精彩小说。ReaDreamAI为你包办写作、插图与视频。
 
 ---
 
