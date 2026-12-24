@@ -78,6 +78,7 @@ class TextSettingsOverview(GroupedSettingsPage):
             self.controls["output_filename_suffix"] = suffix
             suffix.textChanged.connect(self._schedule_save)
             output.add_field("输出文件名后缀", suffix)
+            self._switch(output, "docx_translate_header_footer", "翻译页眉页脚", "仅作用于 Word 文档；页眉页脚正文会翻译，页码等域代码保持原样。")
             self._combo(output, "bilingual_text_order", "双语文件文本顺序", [("原文在上", "source_first"), ("译文在上", "translation_first")], "仅用于 TXT 和 EPUB 项目。")
             self._switch(output, "keep_original_encoding", "保持输入输出文件编码一致", "字符不兼容时使用 UTF-8；关闭后始终使用 UTF-8。")
 
