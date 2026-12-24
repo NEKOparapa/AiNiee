@@ -25,12 +25,14 @@ class DocxReader(BaseSourceReader):
         return 'docx'
 
     def on_read_source(self, file_path: Path, pre_read_metadata: PreReadMetadata) -> CacheFile:
-        xml_soup = self.file_accessor.read_content(file_path)
-        paragraphs = xml_soup.find_all('w:t')
-        # 过滤掉空的内容
-        filtered_matches = (match.string for match in paragraphs if isinstance(match.string, str) and match.string.strip())
-        items = [
-            CacheItem(source_text=str(text)) for text in filtered_matches
-            if not (text == "" or text == "\n" or text == " " or text == '\xa0')
-        ]
+        # 主文档 + 每个页眉页脚 part，顺序固定，与 DocxWriter 的写回顺序一致
+        parts = self.file_accessor.read_parts(file_path)
+        items = []
+        for soup in parts.values():
+            for text_tag in self.file_accessor.iter_text_tags(soup):
+                text = text_tag.string
+                # 过滤掉空的内容；页码类域（PAGE/NUMPAGES 等）不提取，保持原样
+                if not self.file_accessor.is_translatable_text(text):
+                    continue
+                items.append(CacheItem(source_text=str(text)))
         return CacheFile(items=items)

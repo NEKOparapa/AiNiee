@@ -1,3 +1,4 @@
+import re
 import zipfile
 from pathlib import Path
 from string import ascii_letters, digits
@@ -5,6 +6,38 @@ from string import ascii_letters, digits
 from bs4 import BeautifulSoup, NavigableString, PageElement, Tag
 
 from Backend.infrastructure.files.accessors import zip_util as ZipUtil
+
+_DOCUMENT_PART = "word/document.xml"
+_DOCUMENT_RELS = "word/_rels/document.xml.rels"
+_W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+# 页眉页脚在主文档关系文件里的关系类型后缀
+_STORY_REL_SUFFIXES = ("/header", "/footer")
+# 兜底枚举时的 part 名模式（rels 未声明的页眉页脚也要覆盖）
+_STORY_PART_PATTERN = re.compile(r"word/(header|footer)\d*\.xml")
+
+# 纯排版意义上的空文本，不作为翻译条目
+_EMPTY_TEXTS = {"", "\n", " ", "\xa0"}
+
+# 页码类域（PAGE / NUMPAGES），显示结果是 Word 算出来的，不翻译
+_PAGE_FIELD_PATTERN = re.compile(r"(?i)\b(?:PAGE|NUMPAGES|SECTIONPAGES|PAGEREF)\b")
+# 页码模板里的连接词与分隔符，含全角写法与纯数字占位
+_PAGE_FURNITURE_PATTERN = re.compile(
+    r"(?i)(?:page|pages|of|p\.?|第|共|页|/|\\|-|–|—|·|\.|:|\d|\s)+"
+)
+
+
+def story_parts_enabled() -> bool:
+    """设置页开关：是否翻译页眉页脚（仅作用于 Word 文档）。
+
+    读不到配置时按开启处理；显式关闭才只处理主文档。
+    """
+    try:
+        from Backend.core.config import ConfigMixin
+        config = ConfigMixin().load_config() or {}
+    except Exception:
+        return True
+    value = config.get("docx_translate_header_footer")
+    return True if value is None else bool(value)
 
 
 class DocxAccessor:
@@ -21,23 +54,189 @@ class DocxAccessor:
     })
 
     def read_content(self, source_file_path: Path):
-        with zipfile.ZipFile(source_file_path) as zipf:
-            content = zipf.read("word/document.xml").decode("utf-8")
-        # 读取xml内容
-        xml_soup = BeautifulSoup(content, 'xml')
-
-        # 遍历每个段落并合并相邻且格式相同的 run
-        for paragraph in xml_soup.find_all('w:p', recursive=True):
-            self._merge_adjacent_same_style_run(paragraph)
-        return xml_soup
+        # 兼容旧接口：只返回主文档 part
+        return self.read_parts(source_file_path)[_DOCUMENT_PART]
 
     def write_content(
         self, content: BeautifulSoup, write_file_path: Path,
         source_file_path: Path,
     ):
+        # 兼容旧接口：只写回主文档 part
+        self.write_parts({_DOCUMENT_PART: content}, write_file_path, source_file_path)
+
+    def read_parts(
+        self, source_file_path: Path, include_story: bool | None = None,
+    ) -> dict[str, BeautifulSoup]:
+        """按固定顺序返回 {part 名: soup}：主文档在前，页眉页脚随后。
+
+        页眉页脚是 OOXML 里的独立 part（word/header1.xml、word/footer1.xml …），
+        不在主文档里，多节文档会同时存在 header1..n / footer1..n。顺序按
+        document.xml.rels 的声明顺序固定下来，保证读、写两个阶段的条目顺序一致。
+
+        include_story 为 None 时读设置页开关 docx_translate_header_footer。
+        """
+        if include_story is None:
+            include_story = story_parts_enabled()
+        with zipfile.ZipFile(source_file_path) as zipf:
+            names = set(zipf.namelist())
+            part_names = [_DOCUMENT_PART]
+            if include_story and _DOCUMENT_RELS in names:
+                part_names.extend(self._story_parts(zipf, names))
+            parts: dict[str, BeautifulSoup] = {}
+            for name in part_names:
+                if name not in names or name in parts:
+                    continue
+                soup = BeautifulSoup(zipf.read(name).decode("utf-8"), "xml")
+                # 遍历每个段落并合并相邻且格式相同的 run
+                for paragraph in soup.find_all("w:p", recursive=True):
+                    self._merge_adjacent_same_style_run(paragraph)
+                parts[name] = soup
+        return parts
+
+    def write_parts(
+        self, parts: dict[str, BeautifulSoup], write_file_path: Path,
+        source_file_path: Path,
+    ):
+        # 只写回 parts 里实际读过的 part：开关关闭时页眉页脚保持源文件原样
         ZipUtil.replace_in_zip_file(
-            source_file_path, write_file_path, {"word/document.xml": str(content)}
+            source_file_path, write_file_path,
+            {name: str(soup) for name, soup in parts.items()},
         )
+
+    # ---------- 页眉页脚 part 枚举 ----------
+
+    @staticmethod
+    def _story_parts(zipf: zipfile.ZipFile, names: set[str]) -> list[str]:
+        rels = BeautifulSoup(zipf.read(_DOCUMENT_RELS).decode("utf-8"), "xml")
+        ordered: list[str] = []
+        for rel in rels.find_all("Relationship"):
+            rel_type = rel.get("Type") or ""
+            if not rel_type.endswith(_STORY_REL_SUFFIXES):
+                continue
+            target = rel.get("Target") or ""
+            if not target or (rel.get("TargetMode") or "").lower() == "external":
+                continue
+            ordered.append(DocxAccessor._normalize_part_name(target))
+        # 兜底：rels 里没声明的 header/footer part 也要覆盖，避免漏翻
+        declared = set(ordered)
+        extras = sorted(
+            name for name in names
+            if _STORY_PART_PATTERN.fullmatch(name) and name not in declared
+        )
+        return ordered + extras
+
+    @staticmethod
+    def _normalize_part_name(target: str) -> str:
+        # rels 里的 Target 相对 word/ 目录，可能是 header1.xml，也可能是 ../word/header1.xml
+        target = target.replace("\\", "/").lstrip("/")
+        if target.startswith("word/"):
+            return target
+        parts: list[str] = []
+        for piece in ("word/" + target).split("/"):
+            if piece in ("", "."):
+                continue
+            if piece == "..":
+                if parts:
+                    parts.pop()
+                continue
+            parts.append(piece)
+        return "/".join(parts)
+
+    # ---------- 可翻译文本节点 ----------
+
+    @staticmethod
+    def is_translatable_text(value) -> bool:
+        return isinstance(value, str) and bool(value.strip()) and value not in _EMPTY_TEXTS
+
+    @staticmethod
+    def _w_name(ele: PageElement) -> str | None:
+        """返回 w 命名空间下的本地标签名。
+
+        只认 WordprocessingML 命名空间，避免把 DrawingML 的 a:t（文本框、图形里的
+        文字）当成正文条目；前缀缺失时退回按 namespace 判断。
+        """
+        name = getattr(ele, "name", None)
+        if not isinstance(name, str):
+            return None
+        prefix = getattr(ele, "prefix", None)
+        namespace = getattr(ele, "namespace", None)
+        if namespace == _W_NS:
+            return name.rsplit(":", 1)[-1]
+        if namespace is None and (prefix == "w" or name.startswith("w:")):
+            return name.rsplit(":", 1)[-1]
+        return None
+
+    @staticmethod
+    def iter_text_tags(soup: BeautifulSoup) -> list[Tag]:
+        """按文档顺序返回可翻译的 w:t。
+
+        只跳过“页码类域”的显示结果（PAGE / NUMPAGES / SECTIONPAGES / PAGEREF）：
+        这些数字是 Word 算出来的，翻译它只会把页码变成乱码。目录（TOC）、交叉引用等
+        其它域里的正文照常翻译，否则整份目录会留在原文。
+
+        含页码域的段落里，页码模板词（"Page" / "of" / "/" / 纯数字等）也跳过，
+        避免出现“页 5 / 21”这类夹生译法；同一段里的其它正文照常翻译。
+        """
+        page_field_texts: set[int] = set()
+        # 域可能跨段落（TOC 的 begin..end 包住整份目录），用文档级栈跟踪
+        stack: list[list[str]] = []  # [[instr, phase], ...]
+
+        for ele in soup.descendants:
+            local = DocxAccessor._w_name(ele)
+            if local == "fldChar":
+                fld_type = ele.get("w:fldCharType") or ele.get("fldCharType")
+                if fld_type == "begin":
+                    stack.append(["", "instr"])
+                elif fld_type == "separate" and stack:
+                    stack[-1][1] = "result"
+                elif fld_type == "end" and stack:
+                    stack.pop()
+            elif local == "instrText":
+                if stack and ele.string:
+                    stack[-1][0] += ele.string
+            elif local == "fldSimple":
+                instruction = ele.get("w:instr") or ele.get("instr") or ""
+                if _PAGE_FIELD_PATTERN.search(instruction):
+                    for text_tag in ele.descendants:
+                        if DocxAccessor._w_name(text_tag) == "t":
+                            page_field_texts.add(id(text_tag))
+            elif local == "t":
+                if any(_PAGE_FIELD_PATTERN.search(field[0]) for field in stack):
+                    page_field_texts.add(id(ele))
+
+        furniture_texts = DocxAccessor._page_number_furniture(soup)
+        result: list[Tag] = []
+        for ele in soup.descendants:
+            if DocxAccessor._w_name(ele) != "t":
+                continue
+            if id(ele) in page_field_texts or id(ele) in furniture_texts:
+                continue
+            result.append(ele)
+        return result
+
+    @staticmethod
+    def _page_number_furniture(soup: BeautifulSoup) -> set[int]:
+        """含 PAGE/NUMPAGES 域的段落里，页码模板用词所在的 w:t 集合。"""
+        skip: set[int] = set()
+        for paragraph in soup.descendants:
+            if DocxAccessor._w_name(paragraph) != "p":
+                continue
+            instructions: list[str] = []
+            for ele in paragraph.descendants:
+                local = DocxAccessor._w_name(ele)
+                if local == "instrText" and ele.string:
+                    instructions.append(ele.string)
+                elif local == "fldSimple":
+                    instructions.append(ele.get("w:instr") or ele.get("instr") or "")
+            if not any(_PAGE_FIELD_PATTERN.search(text) for text in instructions):
+                continue
+            for ele in paragraph.descendants:
+                if DocxAccessor._w_name(ele) != "t":
+                    continue
+                value = ele.string
+                if isinstance(value, str) and _PAGE_FURNITURE_PATTERN.fullmatch(value.strip()):
+                    skip.add(id(ele))
+        return skip
 
     def _local_name(self, tag: Tag) -> str:
         return tag.name.split(":")[-1] if tag.name else ""
