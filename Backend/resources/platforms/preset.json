@@ -325,6 +325,43 @@
                 "think_depth"
             ]
         },
+        "bf16": {
+            "tag": "bf16",
+            "group": "online",
+            "name": "bf16.ai",
+            "api_url": "https://api.bf16.ai/v1",
+            "api_key": "",
+            "api_format": "OpenAI",
+            "icon": "bf16",
+            "user_thread_counts": 0,
+            "rpm_limit": 180,
+            "model": "deepseek/deepseek-v4.1-flash-uncensored",
+            "temperature": 1.0,
+            "think_switch": false,
+            "think_depth": "low",
+            "auto_complete": false,
+            "model_datas": [
+                "deepseek/deepseek-v4.1-flash-uncensored",
+                "deepseek/deepseek-v4.1-flash-uncensored-fast",
+                "qwen/qwen4-35b-a3b-uncensored",
+                "zai-org/glm-5.3-flash-uncensored",
+                "zai-org/glm-5.3-uncensored",
+                "zai-org/glm-5.4-uncensored",
+                "moonshotai/kimi-k3.1-pro-uncensored",
+                "bf16/auto",
+                "bf16/auto:fast",
+                "bf16/auto:coding",
+                "bf16/auto:reasoning"
+            ],
+            "key_in_settings": [
+                "api_key",
+                "model",
+                "rpm_limit",
+                "temperature",
+                "think_switch",
+                "think_depth"
+            ]
+        },
         "custom": {
             "tag": "custom",
             "group": "custom",
