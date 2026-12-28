@@ -77,6 +77,7 @@ def _apply_legacy_table_overrides(values, overrides):
 def resolve_translation_config(config=None) -> TaskConfig:
     """Read defaults once, then resolve a private, non-persisting snapshot."""
     thread_count_override = None
+    node_limits = None
     if isinstance(config, TaskConfig):
         values = copy.deepcopy(getattr(config, "_source_snapshot", config.get_vars()))
         # Runtime changes on a prepared object (e.g. an explicit language) win.
@@ -86,6 +87,8 @@ def resolve_translation_config(config=None) -> TaskConfig:
             # Preserve the resolved worker count; do not probe a local model's
             # slots endpoint a second time for the desktop's prepared snapshot.
             thread_count_override = config.actual_thread_counts
+            if config._node_pool is not None:
+                node_limits = config._node_pool.limits
         # Legacy configurations historically selected the mode by this flag.
         values["lines_limit_switch"] = not values.get("tokens_limit_switch", True)
         provider_id = getattr(config, "target_platform", None)
@@ -147,7 +150,7 @@ def resolve_translation_config(config=None) -> TaskConfig:
                 raise PipelineError("INVALID_TRANSLATION_CONFIG", f"{name} 无效") from error
     try:
         resolved = TaskConfig.from_snapshot(values, "translate", provider_id=provider_id,
-                                            user_thread_counts=thread_count_override)
+                                            user_thread_counts=thread_count_override, node_limits=node_limits)
         if isinstance(config, TaskConfig) and getattr(config, "prepared_interface_role", None) == "translate":
             resolved.copy_prepared_concurrency(config)
         if not resolved.model:

@@ -12,6 +12,10 @@ class LLMRequester():
 
     # 分发请求
     def sent_request(self, messages: list[dict], system_prompt: str, platform_config: dict) -> tuple[bool, str, str, int, int]:
+        if "_node_pool" in platform_config:
+            config = dict(platform_config)
+            pool = config.pop("_node_pool")
+            return pool.request(config, lambda params: self._dispatch_request(list(messages), system_prompt, params))
         controller = platform_config.get("_auto_concurrency")
         if controller is None:
             return self._dispatch_request(messages, system_prompt, platform_config)

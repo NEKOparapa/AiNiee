@@ -404,6 +404,12 @@ class PlatformPage(QFrame, ConfigMixin, ToastMixin, Base):
         if platform is None:
             self.warning_toast("", self.tra("接口不存在"))
             return
+        if tag.startswith(("sakura", "LocalLLM")) and platform.get("multi_node"):
+            dialog = APIEditPage(self.window, tag)
+            dialog.node_settings.test_all()
+            dialog.exec()
+            self.refresh_card(tag)
+            return
         if Base.work_status == Base.STATUS.IDLE:
             Base.work_status = Base.STATUS.API_TEST
             data = copy.deepcopy(platform)

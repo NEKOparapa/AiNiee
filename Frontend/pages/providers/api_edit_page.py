@@ -53,6 +53,10 @@ class APIEditPage(MessageBoxBase, ConfigMixin, LogMixin, ToastMixin, Base):
         # 接口地址
         if "api_url" in config.get("platforms").get(self.key).get("key_in_settings"):
             self.add_widget_url(self.vbox, config)
+            if self.key.startswith(("sakura", "LocalLLM")):
+                from Frontend.pages.providers.node_settings import NodeSettings
+                self.node_settings = NodeSettings(self, config["platforms"][self.key])
+                self.vbox.addWidget(self.node_settings)
 
         # 接口地址自动补全
         if "auto_complete" in config.get("platforms").get(self.key).get("key_in_settings"):

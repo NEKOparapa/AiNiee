@@ -39,6 +39,7 @@ class TaskConfig(ConfigMixin, LogMixin, Base):
         self.apikey_index = 0
         self.apikey_list = []
         self._auto_concurrency = None
+        self._node_pool = None
         self.project_characters_data = []
         self.project_terms_data = []
         self.project_non_translate_data = []
@@ -241,7 +242,7 @@ class TaskConfig(ConfigMixin, LogMixin, Base):
 
     @classmethod
     def from_snapshot(cls, snapshot: dict, interface_role: str = "translate", provider_id: str | None = None,
-                      *, user_thread_counts: int | None = None):
+                      *, user_thread_counts: int | None = None, node_limits=None):
         """Resolve an operation-owned configuration; never save global settings."""
         from Backend.infrastructure.config.defaults import get_defaults
         from Backend.domain.config.prompt_selection import TranslationPromptConfigHelper
@@ -274,7 +275,7 @@ class TaskConfig(ConfigMixin, LogMixin, Base):
             if not key.startswith("_"):
                 setattr(instance, key, value)
         TableConfigHelper.apply_runtime_snapshot(instance)
-        instance.prepare_for_active_platform(instance.interface_role)
+        instance.prepare_for_active_platform(instance.interface_role, node_limits=node_limits)
         return instance
 
     # API_URL 自动处理方法
@@ -336,7 +337,7 @@ class TaskConfig(ConfigMixin, LogMixin, Base):
         self.platforms = config.get("platforms", {})
 
     # 准备当前角色对应的接口配置
-    def prepare_for_active_platform(self, interface_role: str | None = None) -> None:
+    def prepare_for_active_platform(self, interface_role: str | None = None, *, node_limits=None) -> None:
         self.interface_role = self._normalize_interface_role(interface_role or getattr(self, "interface_role", "active"))
         if not getattr(self, "_snapshot_mode", False):
             self.sync_active_platform_settings()
@@ -385,6 +386,16 @@ class TaskConfig(ConfigMixin, LogMixin, Base):
 
         # 按实际选中的接口计算并发，旧全局值不再参与任务设置。
         self.user_thread_counts = validate_thread_count(platform_data.get("user_thread_counts", 0))
+        self._node_pool = None
+        if self.target_platform.startswith(("sakura", "LocalLLM")) and platform_data.get("multi_node"):
+            from Backend.infrastructure.llm.node_pool import NodePool
+            self._auto_concurrency = None
+            self._node_pool = NodePool(platform_data, lambda url: self.process_api_url(
+                url, self.target_platform, True), self.info, self.rpm_limit, node_limits)
+            capacity = self._node_pool.capacity
+            self.actual_thread_counts = min(self.user_thread_counts or capacity, capacity)
+            self.model = self.model or self._node_pool.nodes[0].params["model_name"]
+            return
         self.actual_thread_counts = self.thread_counts_setting(
             self.user_thread_counts,
             self.target_platform,
@@ -482,4 +493,6 @@ class TaskConfig(ConfigMixin, LogMixin, Base):
 
         if self._auto_concurrency is not None:
             params["_auto_concurrency"] = self._auto_concurrency
+        if self._node_pool is not None:
+            params["_node_pool"] = self._node_pool
         return params

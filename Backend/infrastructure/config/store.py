@@ -92,6 +92,10 @@ class ConfigStore:
         if any(not isinstance(value, dict) for value in profile.get("platforms", {}).values()):
             raise ValueError("接口配置必须是 JSON 对象")
         normalize_platform_concurrency(profile)
+        for tag, platform in profile.get("platforms", {}).items():
+            if tag.startswith(("sakura", "LocalLLM")) and "nodes" in platform:
+                from Backend.infrastructure.llm.node_pool import validate_nodes
+                validate_nodes(platform)
         if "active_transcription_platform" in profile and not isinstance(profile["active_transcription_platform"], str):
             raise ValueError("配置字段 active_transcription_platform 必须是字符串")
         for identifier, platform in profile.get("transcription_platforms", {}).items():
