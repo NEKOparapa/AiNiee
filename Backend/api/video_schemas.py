@@ -1,6 +1,4 @@
 """Video contracts reuse ASR, translation and subtitle options."""
-from typing import Literal
-
 from Backend.api.audio_schemas import AudioReadRequest, AudioTranslateRequest, AudioTranslateResponse, SubtitleOptions
 
 
@@ -9,7 +7,7 @@ class VideoReadRequest(AudioReadRequest):
 
 
 class VideoSubtitleOptions(SubtitleOptions):
-    mode: Literal["translated", "source", "bilingual"] = "bilingual"
+    pass
 
 
 class VideoTranslateRequest(AudioTranslateRequest):

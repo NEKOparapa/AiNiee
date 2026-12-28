@@ -6,6 +6,7 @@ import httpx
 
 from Backend.application.execution_context import ExecutionContext
 from Backend.application.pipeline_common import PipelineError
+from Backend.infrastructure.transcription.errors import http_error, network_error
 
 
 MAX_DURATION_MS = 120_000
@@ -66,8 +67,7 @@ def request_transcription(audio_bytes, *, audio_format, sample_rate, duration_ms
             attempts = 1
             with client.stream("POST", config["api_url"], headers=headers, files=files) as response:
                 if response.status_code != 200:
-                    raise PipelineError("ASR_HTTP_ERROR", f"DeepSeek 转录请求失败（HTTP {response.status_code}）",
-                                        502, {"http_status": response.status_code})
+                    raise http_error(response, f"DeepSeek 转录请求失败（HTTP {response.status_code}）", config)
                 content = bytearray()
                 for chunk in response.iter_bytes():
                     if context.is_cancelled():
@@ -80,9 +80,8 @@ def request_transcription(audio_bytes, *, audio_format, sample_rate, duration_ms
         except (ValueError, UnicodeError):
             raise PipelineError("ASR_INVALID_RESPONSE", "DeepSeek 转录返回了无效 JSON", 502) from None
         return _normalized(payload, duration_ms, config)
-    except httpx.TransportError:
-        raise PipelineError("ASR_NETWORK_ERROR", "DeepSeek 转录连接中断或超时，未自动重发请求",
-                            502, {"attempts": attempts}) from None
+    except httpx.TransportError as error:
+        raise network_error(error, attempts) from None
     except PipelineError as error:
         error.details = {**(error.details or {}), "attempts": attempts}
         raise

@@ -16,6 +16,7 @@ from PyQt5.QtWidgets import (
 from qfluentwidgets import BodyLabel, CaptionLabel, FluentIcon, PushButton, Slider, StrongBodyLabel, TableWidget, isDarkTheme
 
 from Frontend.core.config import ConfigMixin
+from Frontend.pages.media.workflow_state import transcription_pending
 
 try:
     from PyQt5.QtMultimedia import QMediaContent, QMediaPlayer
@@ -320,6 +321,9 @@ class AudioPreview(QWidget, ConfigMixin):
         self._on_position_changed(self._position_ms if same_media else 0)
 
     def set_translation_progress(self, completed, total):
+        if self.file and transcription_pending(self.file):
+            self.translation_progress_label.setText(self.tra("旧字幕仅供查看" if total else "转录未完成"))
+            return
         total = max(0, int(total))
         completed = max(0, min(int(completed), total))
         self.translation_progress_label.setText(self.tra("已译 {0} / {1} 条").format(completed, total))

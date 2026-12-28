@@ -54,7 +54,7 @@ class TranscriptionConfig:
     speaker_diarization_enabled: bool = False
     keep_dialect: bool = False
     stream: bool = True
-    max_retries: int = 0
+    max_retries: int = 2
     retranscribe: bool = False
     chunk_duration_seconds: int = 240
     chunk_overlap_seconds: float = 2

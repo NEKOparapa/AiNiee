@@ -13,6 +13,7 @@ import httpx
 from Backend.application.execution_context import ExecutionContext
 from Backend.application.pipeline_common import PipelineError
 from Backend.domain.config.request_defaults import REQUEST_TIMEOUT_SECONDS
+from Backend.infrastructure.transcription.errors import http_error, network_error, provider_detail
 
 
 SUPPORTED_FORMATS = frozenset("aac amr avi flac flv m4a mkv mov mp3 mp4 mpeg ogg opus wav webm wma wmv".split())
@@ -42,8 +43,12 @@ def _compact(text):
     return "".join(text.split())
 
 
+def _valid_interval(start, end, duration_ms):
+    return type(start) is int and type(end) is int and 0 <= start < end <= duration_ms
+
+
 def _interval(start, end, duration_ms):
-    if type(start) is not int or type(end) is not int or start < 0 or end <= start or end > duration_ms:
+    if not _valid_interval(start, end, duration_ms):
         raise _invalid("转录时间戳必须是音频范围内的有效毫秒区间")
     return start, end
 
@@ -59,7 +64,8 @@ def _speaker(value):
 
 
 class _Accumulator:
-    def __init__(self, duration_ms):
+    def __init__(self, duration_ms, *, api_key=None):
+        self._api_key = api_key
         self.duration_ms = duration_ms
         self.text = None
         self.sentences = {}
@@ -73,7 +79,8 @@ class _Accumulator:
         if not isinstance(payload, dict):
             raise _invalid()
         if payload.get("code") not in (None, "", "200", 200, "Success", "success"):
-            raise PipelineError("ASR_PROVIDER_ERROR", "转录接口拒绝了请求，请检查模型和接口配置", 502)
+            detail = provider_detail(payload, (self._api_key,))
+            raise PipelineError("ASR_PROVIDER_ERROR", "转录接口拒绝了请求" + detail, 502)
         output = payload.get("output")
         if not isinstance(output, dict):
             raise _invalid("转录接口缺少 output 结果")
@@ -124,6 +131,7 @@ class _Accumulator:
         if not self.events or (self.text is None and not self.sentences):
             raise _invalid("转录接口未返回识别结果")
         segments, unfinished, completed = [], [], []
+        warnings = []
         timeline = {}
         provisional, timed_snapshots, sentence_segments = [], [], []
         for key, row in self.sentences.items():
@@ -137,7 +145,7 @@ class _Accumulator:
                 if not isinstance(word, dict) or not isinstance(word.get("fixed"), bool):
                     raise _invalid("转录词时间戳缺少稳定标记")
                 if word["fixed"]:
-                    begin, end = _interval(word.get("begin_time"), word.get("end_time"), self.duration_ms)
+                    begin, end = word.get("begin_time"), word.get("end_time")
                     stable_words.append({"text": _text(word.get("text", "")) + _text(word.get("punctuation", "")),
                                          "start_ms": begin, "end_ms": end,
                                          "speaker_id": _speaker(row.get("speaker_id"))})
@@ -159,17 +167,24 @@ class _Accumulator:
                 unfinished.append(snapshot)
                 continue
             completed.append(snapshot)
-            if words and not all_words_fixed:
+            sentence_timed = _valid_interval(row.get("begin_time"), row.get("end_time"), self.duration_ms)
+            if words and not all_words_fixed and not sentence_timed:
                 # Text can be final before fine-grained word timing stabilizes.
-                # Preserve that text, but never publish provisional word times.
                 provisional.append(snapshot)
                 continue
-            if all_words_fixed:
-                previous = -1
-                for word in stable_words:
-                    if word["start_ms"] < previous:
-                        raise _invalid("转录词时间戳顺序无效")
-                    previous = word["start_ms"]
+            if words:
+                valid = all(_valid_interval(word["start_ms"], word["end_ms"], self.duration_ms)
+                            for word in stable_words)
+                if not all_words_fixed or not valid or any(
+                        a["start_ms"] > b["start_ms"] for a, b in zip(stable_words, stable_words[1:])):
+                    # Sorting the words would change the transcript. Keep the
+                    # original sentence only when it has independent timing.
+                    if not sentence_timed:
+                        raise _invalid("转录词时间戳异常，且缺少有效的句级时间戳")
+                    words_cover_text = False
+                    if not warnings:
+                        warnings.append({"code": "ASR_SENTENCE_TIMESTAMPS",
+                                         "message": "部分词时间戳异常，已保留原句并使用句级时间戳"})
             if words_cover_text:
                 # Qwen 3.1 can change sentence_id while sending the cumulative
                 # word prefix again. Fixed timestamps identify the same word.
@@ -216,7 +231,7 @@ class _Accumulator:
                 current["words"] = [dict(word)]
             else:
                 current["text"] += word["text"]
-                current["end_ms"] = word["end_ms"]
+                current["end_ms"] = max(current["end_ms"], word["end_ms"])
                 current["words"].append(dict(word))
             if re.search(r"[.!?。！？][\"'”’）)\]]*\s*$", word["text"]):
                 current["text"] = current["text"].strip()
@@ -228,7 +243,6 @@ class _Accumulator:
         segments.sort(key=lambda segment: (segment["start_ms"], segment["end_ms"]))
         joined = "".join(segment["text"] for segment in segments)
         text = self.text.strip() if self.text is not None else joined
-        warnings = []
         if text and (coarse or _compact(text) != _compact(joined)):
             segments = [{"text": text, "start_ms": 0, "end_ms": self.duration_ms, "speaker_id": None}]
             warnings.append({"code": "ASR_COARSE_TIMESTAMPS", "message": "接口未返回覆盖全文的完整句级时间戳，已保留全文并使用整个音频区间"})
@@ -308,46 +322,26 @@ def request_transcription(audio_bytes, *, audio_format, sample_rate, duration_ms
     ]}]}, "parameters": parameters}
     headers = {"Authorization": f"Bearer {config['api_key']}", "Content-Type": "application/json",
                "X-DashScope-SSE": "enable" if config.get("stream", True) else "disable"}
-    max_attempts = 1 + config.get("max_retries", 0)
-    with httpx.Client(timeout=config.get("request_timeout", REQUEST_TIMEOUT_SECONDS), follow_redirects=False) as client:
-        for attempt in range(1, max_attempts + 1):
-            _cancelled(context, attempts=attempt - 1)
-            _cancelled(request_gate, attempts=attempt - 1)
-            retryable = False
-            accumulator = None
-            try:
-                with client.stream("POST", config["api_url"], headers=headers, json=payload) as response:
-                    if response.status_code >= 400 or response.is_redirect:
-                        retryable = response.status_code in (408, 429) or response.status_code >= 500
-                        status = response.status_code
-                        message = "转录接口鉴权失败，请检查 API Key 和地域" if status in (401, 403) else f"转录接口请求失败（HTTP {status}）"
-                        error = PipelineError("ASR_HTTP_ERROR", message, 502, {"http_status": status, "attempts": attempt})
-                    else:
-                        accumulator = _Accumulator(duration_ms)
-                        _read_response(response, accumulator, context)
-                        result = accumulator.finish()
-                        # Reject echoes of request credentials/audio instead of persisting them.
-                        serialized = json.dumps(result, ensure_ascii=False)
-                        if config["api_key"] in serialized or re.search(r"data:[^;\s]+;base64,", serialized, re.I):
-                            raise _invalid("转录接口返回了不应包含的请求数据")
-                        result["attempts"] = attempt
-                        if parameters["speaker_diarization_enabled"] and config.get("language_hints"):
-                            result["warnings"].append({"code": "ASR_LANGUAGE_HINTS_IGNORED", "message": "启用说话人分离时，百炼不使用 language_hints"})
-                        return result
-            except PipelineError as error:
-                # Receiving a short request can still be cancelled mid-stream.
-                # Its already issued POST must not be reported as zero attempts.
-                error.details = {**(error.details or {}), "attempts": attempt}
-                raise
-            except httpx.TransportError:
-                error = PipelineError("ASR_NETWORK_ERROR", "转录接口连接中断或超时", 502, {"attempts": attempt})
-                # A POST that already produced ASR events may be billable. Never
-                # silently submit that audio again after a truncated response.
-                retryable = accumulator is None or accumulator.events == 0
-            if not retryable or attempt == max_attempts:
-                raise error from None
-            _cancelled(context, attempts=attempt)
-            _cancelled(request_gate, attempts=attempt)
-            if request_gate.cancel_event.wait(min(2 ** (attempt - 1), 8)):
-                _cancelled(request_gate, attempts=attempt)
-    raise PipelineError("ASR_NETWORK_ERROR", "转录接口未完成请求", 502)
+    try:
+        with httpx.Client(timeout=config.get("request_timeout", REQUEST_TIMEOUT_SECONDS), follow_redirects=False) as client:
+            _cancelled(context, attempts=0)
+            _cancelled(request_gate, attempts=0)
+            with client.stream("POST", config["api_url"], headers=headers, json=payload) as response:
+                status = response.status_code
+                if status >= 400 or response.is_redirect:
+                    message = (f"转录接口鉴权失败（HTTP {status}），请检查 API Key 和地域"
+                               if status in (401, 403) else f"转录接口请求失败（HTTP {status}）")
+                    raise http_error(response, message, config)
+                accumulator = _Accumulator(duration_ms, api_key=config["api_key"])
+                _read_response(response, accumulator, context)
+    except httpx.TransportError as error:
+        raise network_error(error) from None
+    result = accumulator.finish()
+    # Reject echoes of request credentials/audio instead of persisting them.
+    serialized = json.dumps(result, ensure_ascii=False)
+    if config["api_key"] in serialized or re.search(r"data:[^;\s]+;base64,", serialized, re.I):
+        raise _invalid("转录接口返回了不应包含的请求数据")
+    result["attempts"] = 1
+    if parameters["speaker_diarization_enabled"] and config.get("language_hints"):
+        result["warnings"].append({"code": "ASR_LANGUAGE_HINTS_IGNORED", "message": "启用说话人分离时，百炼不使用 language_hints"})
+    return result

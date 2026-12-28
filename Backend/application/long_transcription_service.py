@@ -37,6 +37,10 @@ def _safe_result(result, duration_ms):
     if not isinstance(result, dict) or not isinstance(result.get("segments"), list):
         raise PipelineError("ASR_INVALID_CHUNK_RESULT", "分片转录结果格式无效", 502)
     segments = []
+    warnings = [{"code": warning["code"], "message": warning["message"]}
+                for warning in result.get("warnings", [])
+                if isinstance(warning, dict) and isinstance(warning.get("code"), str)
+                and isinstance(warning.get("message"), str)]
     for segment in result["segments"]:
         if not isinstance(segment, dict):
             raise PipelineError("ASR_INVALID_CHUNK_RESULT", "分片转录结果格式无效", 502)
@@ -50,15 +54,22 @@ def _safe_result(result, duration_ms):
             words = segment["words"]
             if not isinstance(words, list):
                 raise PipelineError("ASR_INVALID_CHUNK_RESULT", "分片词级时间戳无效", 502)
-            cleaned["words"] = []
+            valid_words = []
             for word in words:
                 if not isinstance(word, dict):
                     raise PipelineError("ASR_INVALID_CHUNK_RESULT", "分片词级时间戳无效", 502)
                 begin, finish = word.get("start_ms"), word.get("end_ms")
-                if (type(begin) is not int or type(finish) is not int
-                        or not start <= begin < finish <= end or not isinstance(word.get("text"), str)):
-                    raise PipelineError("ASR_INVALID_CHUNK_RESULT", "分片词级时间戳无效", 502)
-                cleaned["words"].append({"text": word["text"], "start_ms": begin, "end_ms": finish})
+                if (type(begin) is not int or type(finish) is not int or not start <= begin < finish <= end
+                        or valid_words and begin < valid_words[-1]["start_ms"]):
+                    if not text.strip():
+                        raise PipelineError("ASR_INVALID_CHUNK_RESULT", "分片词级时间戳无效", 502)
+                    warnings.append({"code": "ASR_SENTENCE_TIMESTAMPS", "message": "词时间戳异常，已使用句级时间戳"})
+                    break
+                if not isinstance(word.get("text"), str):
+                    raise PipelineError("ASR_INVALID_CHUNK_RESULT", "分片词文本无效", 502)
+                valid_words.append({"text": word["text"], "start_ms": begin, "end_ms": finish})
+            else:
+                cleaned["words"] = valid_words
         segments.append(cleaned)
     text = result.get("text", "".join(segment["text"] for segment in segments))
     if not isinstance(text, str):
@@ -67,10 +78,7 @@ def _safe_result(result, duration_ms):
     return {"text": text, "segments": segments,
             "language": language if isinstance(language, str) else None,
             "usage": _usage(result.get("usage")), "attempts": _attempts(result.get("attempts")),
-            "warnings": [{"code": warning["code"], "message": warning["message"]}
-                         for warning in result.get("warnings", [])
-                         if isinstance(warning, dict) and isinstance(warning.get("code"), str)
-                         and isinstance(warning.get("message"), str)]}
+            "warnings": warnings}
 
 
 def _checkpoint(cache_file, prepared, resolved):
@@ -153,6 +161,19 @@ def transcribe_long_audio(cache_file, path, resolved, context, requester, *, aud
         report["chunks"].extend({"index": chunk.index, "start_ms": chunk.start_ms, "end_ms": chunk.end_ms,
                                  "status": "cached", "attempts": 0}
                                 for chunk in prepared.chunks if str(chunk.index) in completed)
+        # A detector that missed the entire recording is not evidence of silence.
+        # Only omit a trailing slice after positive speech detection elsewhere,
+        # checking its full upload interval (including the overlap).
+        tail = prepared.chunks[-1]
+        if (str(tail.index) not in completed and prepared.speech_intervals
+                and all(span["end_ms"] <= tail.start_ms for span in prepared.speech_intervals)):
+            warning = {"code": "ASR_NO_SPEECH_TAIL",
+                       "message": f"末尾分片从 {tail.start_ms / 1000:g} 秒起未检测到语音，已跳过转录，请复核片尾"}
+            completed[str(tail.index)] = _safe_result(
+                {"segments": [], "warnings": [warning], "attempts": 0}, tail.end_ms - tail.start_ms)
+            report["succeeded"] += 1
+            report["chunks"].append({"index": tail.index, "start_ms": tail.start_ms, "end_ms": tail.end_ms,
+                                     "status": "no_speech", "attempts": 0, **warning})
         missing = iter(chunk for chunk in prepared.chunks if str(chunk.index) not in completed)
         request_config = resolved.to_request_config()
 

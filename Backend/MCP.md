@@ -100,4 +100,4 @@ python -m Backend --host 0.0.0.0 --port 33888
 
 跨网络部署使用 HTTPS 反向代理，客户端连接如 `https://translate.example.com/mcp`。此服务面向可信环境，工具能够调用收费模型并访问后端文件，不提供多用户文件隔离。
 
-视频翻译依赖后端 PATH 中的 `ffmpeg` 和 `ffprobe`。调用结构与音频相同，视频任务单独读取 `video_translation_settings`；默认输出 SRT 双语字幕，显式 `output.format/mode` 优先。转录接口只接收提取音频，不接收视频画面。
+视频翻译依赖后端 PATH 中的 `ffmpeg` 和 `ffprobe`。调用结构与音频相同，视频任务单独读取 `video_translation_settings`，默认导出仅含译文的 SRT 字幕。显式传入的 `output.format` 和 `output.mode` 优先。转录接口只接收提取音频，不接收视频画面。

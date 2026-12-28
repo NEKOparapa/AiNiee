@@ -8,6 +8,7 @@ import httpx
 from Backend.application.execution_context import ExecutionContext
 from Backend.application.pipeline_common import PipelineError
 from Backend.domain.config.openai_media import openai_media_endpoint
+from Backend.infrastructure.transcription.errors import http_error, network_error
 
 
 SUPPORTED_FORMATS = frozenset("flac mp3 mp4 mpeg mpga m4a ogg wav webm".split())
@@ -133,8 +134,7 @@ def request_transcription(audio_bytes, *, audio_format, sample_rate, duration_ms
             with client.stream("POST", endpoint, headers={"Authorization": f"Bearer {config['api_key']}"},
                                data=data, files={"file": (f"audio.{audio_format}", audio_bytes, _MIME[audio_format])}) as response:
                 if response.status_code != 200:
-                    raise PipelineError("ASR_HTTP_ERROR", f"OpenAI 转录请求失败（HTTP {response.status_code}），请检查密钥、模型及额度",
-                                        502, {"http_status": response.status_code})
+                    raise http_error(response, f"OpenAI 转录请求失败（HTTP {response.status_code}）", config)
                 content = bytearray()
                 for chunk in response.iter_bytes():
                     _cancelled(context)
@@ -147,9 +147,8 @@ def request_transcription(audio_bytes, *, audio_format, sample_rate, duration_ms
         except (ValueError, UnicodeError):
             raise _invalid("OpenAI 转录返回了无效 JSON") from None
         return {**_normalized(payload, duration_ms, config, request_id), "attempts": attempts}
-    except httpx.TransportError:
-        raise PipelineError("ASR_NETWORK_ERROR", "OpenAI 转录连接中断或超时；为避免重复计费，未自动重发",
-                            502, {"attempts": attempts}) from None
+    except httpx.TransportError as error:
+        raise network_error(error, attempts) from None
     except PipelineError as error:
         error.details = {**(error.details or {}), "attempts": attempts}
         raise

@@ -2,6 +2,7 @@
 import copy
 import time
 from concurrent.futures import FIRST_COMPLETED, CancelledError, ThreadPoolExecutor, wait
+from dataclasses import replace
 from types import SimpleNamespace
 
 from Backend.application.execution_context import ExecutionContext
@@ -167,6 +168,15 @@ def translate_model(model, config=None, context=None) -> dict:
     project = parse_model(model)
     if project.project_type == "Image" or any(file.media_type == "image" for file in project.files.values()):
         raise PipelineError("IMAGE_GENERATION_REQUIRED", "图片翻译仅支持单步生图接口", 422)
+    # Filter before clearing old translations or batching. Checkpoint callbacks
+    # still receive the full project, including unfinished files and their ASR data.
+    pending_files = [file for file in project.files.values() if file.transcription_pending]
+    active = project
+    if pending_files:
+        active = replace(project, files={path: file for path, file in project.files.items()
+                                         if not file.transcription_pending})
+        if not active.files:
+            raise PipelineError("ASR_INCOMPLETE", "转录尚未完成，已暂停翻译，请先继续转录", 409)
     resolved = resolve_translation_config(config)
     context = context or ExecutionContext()
     previous_target = (project.translation_context or {}).get("target_language")
@@ -176,9 +186,9 @@ def translate_model(model, config=None, context=None) -> dict:
 
     if resolved.source_language == "auto" or getattr(resolved, "language_filter_switch", True):
         from Backend.application.read_service import ensure_media_language_metadata
-        ensure_media_language_metadata(project)
+        ensure_media_language_metadata(active)
 
-    all_items = list(project.items_iter())
+    all_items = list(active.items_iter())
     valid_statuses = (TranslationStatus.TRANSLATED, TranslationStatus.POLISHED)
     for item in all_items:
         if retranslate:
@@ -198,7 +208,7 @@ def translate_model(model, config=None, context=None) -> dict:
     resolved.load_project_table_data(SimpleNamespace(get_analysis_data=lambda: analysis_data))
     preserved = {item.item_id: item.translation_status for item in all_items
                  if item.translation_status in valid_statuses and item.translated_text}
-    TextFilter().filter_project(resolved, project)
+    TextFilter().filter_project(resolved, active)
     for item in all_items:
         if item.item_id in preserved:
             item.translation_status = preserved[item.item_id]
@@ -272,7 +282,7 @@ def translate_model(model, config=None, context=None) -> dict:
                 resolved.tokens_limit = max(1, resolved.tokens_limit // 2)
             stage = "batching"
             chunks, previous, file_paths = generate_item_chunks(
-                project, "token" if resolved.tokens_limit_switch else "line",
+                active, "token" if resolved.tokens_limit_switch else "line",
                 resolved.tokens_limit if resolved.tokens_limit_switch else resolved.lines_limit,
                 resolved.pre_line_counts,
             )
@@ -346,4 +356,9 @@ def translate_model(model, config=None, context=None) -> dict:
         status = "cancelled"
     else:
         status = "success" if not remaining else ("partial" if successful or preserved else "failed")
+    if pending_files:
+        report["errors"] = [{"file_id": file.file_id, "path": file.storage_path, "code": "ASR_INCOMPLETE",
+                             "message": "该文件转录未完成，已跳过翻译，请继续转录"} for file in pending_files]
+        if status == "success":
+            status = "partial"
     return {"status": status, "model": project, "report": report}

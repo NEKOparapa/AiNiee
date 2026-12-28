@@ -12,7 +12,7 @@ DEFAULT_AUDIO_TRANSLATION_SETTINGS = {
     "chunk_duration_seconds": 240,
     "chunk_overlap_seconds": 2,
     "vad_threshold": 0.35,
-    "export": {"format": "srt", "mode": "bilingual", "suffix": "_subtitles"},
+    "export": {"format": "srt", "mode": "translated", "suffix": "_subtitles"},
 }
 DEFAULT_VIDEO_TRANSLATION_SETTINGS = copy.deepcopy(DEFAULT_AUDIO_TRANSLATION_SETTINGS)
 DEFAULT_IMAGE_TRANSLATION_SETTINGS = {

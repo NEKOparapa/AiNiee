@@ -75,6 +75,11 @@ OpenAI 生图使用 `api_format: "OpenAI"`，默认模型 `gpt-image-2.5-sunburs
 
 ## 音频接口
 
+音频与视频转录共用以下恢复规则。
+
+- 上传前连接失败，或接口返回 HTTP 408、429、500、502、503、504 时，默认在 1 秒和 2 秒后各重试一次。可用 `max_retries` 调整次数（0–5），设为 0 可关闭。鉴权失败、参数错误、上传后连接中断或收到不完整响应时不自动重发。错误报告包含可用的脱敏错误码、原因和请求 ID，分片失败时还标明序号及时间范围。
+- 重新转录未完成时，旧字幕保留在模型中。翻译与字幕导出会跳过这些文件并报告 `ASR_INCOMPLETE`。继续转录时使用同一模型和配置，保留 `transcription_checkpoint` 并设置 `retranscribe=false`，即可复用匹配的分片。
+
 | 接口 | 主要参数与用途 |
 | --- | --- |
 | `POST /api/v2/read/audio` | `path`、可选 `options.exclude_rule`；读取音频或目录，建立音频模型 |
@@ -86,7 +91,7 @@ OpenAI 生图使用 `api_format: "OpenAI"`，默认模型 `gpt-image-2.5-sunburs
 
 DeepSeek 使用 `api_format: "DeepSeek"` 和完整地址 `https://api.deepseek.com/v1/tools/asr`。请求只上传音频文件，无需指定模型。每次上传最多 120 秒、8 MiB。需要转换的音频会在本地转成单声道 PCM WAV，长音频按不重叠的片段上传。每段转录文本使用该片段在原音频中的起止时间。[DeepSeek 语音识别指南](https://api-docs.deepseek.com/zh-cn/guides/asr)
 
-OpenAI 转录使用 `api_format: "OpenAI"` 和 `POST /v1/audio/transcriptions`，同样接受基地址或完整端点。默认 `whisper-1` 请求非流式 `verbose_json` 和分句时间戳；`gpt-4o-transcribe-diarize` 使用 `diarized_json` 与 `chunking_strategy=auto`。程序不根据开关擅自更换模型。`gpt-transcribe`、`gpt-4o-transcribe`、`gpt-4o-mini-transcribe` 使用 `json`；若模型只返回文本，则按当前音频/切片整体时长保存并报告缺少逐句时间戳，不能视为精确字幕。`gpt-transcribe` 支持多个语言提示，其余模型显式指定时仅接受一种。单次上传不超过 25 MB，过大或格式不适合直接上传时复用本地 WAV 切片，并继续共用项目请求池、取消和检查点恢复。请求失败不会自动重发。官方已公告 `whisper-1` 及上述 GPT-4o 转录系列于 **2027-02-26** 停用；当前保留 Whisper 默认值是为了字幕时间戳，使用官方服务时需留意该日期。见 [OpenAI 转录文档](https://developers.openai.com/api/docs/guides/speech-to-text)。
+OpenAI 转录使用 `api_format: "OpenAI"` 和 `POST /v1/audio/transcriptions`，同样接受基地址或完整端点。默认 `whisper-1` 请求非流式 `verbose_json` 和分句时间戳；`gpt-4o-transcribe-diarize` 使用 `diarized_json` 与 `chunking_strategy=auto`。程序不根据开关擅自更换模型。`gpt-transcribe`、`gpt-4o-transcribe`、`gpt-4o-mini-transcribe` 使用 `json`；若模型只返回文本，则按当前音频/切片整体时长保存并报告缺少逐句时间戳，不能视为精确字幕。`gpt-transcribe` 支持多个语言提示，其余模型显式指定时仅接受一种。单次上传不超过 25 MB，过大或格式不适合直接上传时复用本地 WAV 切片，并继续共用项目请求池、取消和检查点恢复。上传后连接中断时不会自动重发。官方已公告 `whisper-1` 及上述 GPT-4o 转录系列于 **2027-02-26** 停用；当前保留 Whisper 默认值是为了字幕时间戳，使用官方服务时需留意该日期。见 [OpenAI 转录文档](https://developers.openai.com/api/docs/guides/speech-to-text)。
 
 ## 视频接口
 

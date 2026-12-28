@@ -13,6 +13,7 @@ import httpx
 from Backend.application.execution_context import ExecutionContext
 from Backend.application.pipeline_common import PipelineError
 from Backend.domain.config.transcription_config import VOLCENGINE_LANGUAGES
+from Backend.infrastructure.transcription.errors import http_error, network_error
 
 
 FAST_FORMATS = frozenset("wav mp3 ogg opus".split())
@@ -65,13 +66,13 @@ def _body(audio, audio_format, sample_rate, config):
                         "enable_itn": True, "enable_punc": True}}
 
 
-def _post(client, url, body, headers, context):
-    """Read a bounded response without exposing server messages or request URLs."""
-    with client.stream("POST", url, json=body, headers=headers) as response:
+def _post(client, config, body, headers, context):
+    """Read a bounded response without exposing raw payloads or request URLs."""
+    with client.stream("POST", config["api_url"], json=body, headers=headers) as response:
         if response.status_code != 200:
             message = ("火山鉴权失败，请检查 API Key、应用 ID 和资源开通状态"
                        if response.status_code in (401, 403) else f"火山转录请求失败（HTTP {response.status_code}）")
-            raise PipelineError("ASR_HTTP_ERROR", message, 502, {"http_status": response.status_code})
+            raise http_error(response, message, config)
         chunks, length = [], 0
         for chunk in response.iter_bytes():
             _cancelled(context)
@@ -172,17 +173,15 @@ def request_fast(audio_bytes, *, audio_format, sample_rate, duration_ms, config,
     timeout = float(config["request_timeout"])
     _cancelled(gate)
     try:
-        # No automatic retry: an interrupted POST can already have incurred usage.
         with httpx.Client(timeout=httpx.Timeout(timeout, connect=min(timeout, 10)), follow_redirects=False) as client:
-            code, payload = _post(client, config["api_url"], body, _headers(config, request_id), context)
+            code, payload = _post(client, config, body, _headers(config, request_id), context)
         if code not in ("20000000", "20000003"):
             raise _service_error(code)
         result = _normalized(payload, duration_ms, config, request_id, silent=code == "20000003")
         result["attempts"] = 1
         return result
-    except httpx.TransportError:
-        raise PipelineError("ASR_NETWORK_ERROR", "火山极速版连接中断或超时；为避免重复计费，未自动重发", 502,
-                            {"attempts": 1}) from None
+    except httpx.TransportError as error:
+        raise network_error(error) from None
     except PipelineError as error:
         error.details = {**(error.details or {}), "attempts": 1}
         raise

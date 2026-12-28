@@ -11,6 +11,7 @@ import httpx
 from Backend.application.execution_context import ExecutionContext
 from Backend.application.pipeline_common import PipelineError
 from Backend.domain.config.transcription_config import MINIMAX_LANGUAGES
+from Backend.infrastructure.transcription.errors import http_error, network_error
 
 
 SUPPORTED_FORMATS = frozenset("wav aiff flac m4a mp3 aac opus ogg".split())
@@ -119,9 +120,8 @@ def request_transcription(audio_bytes, *, audio_format, sample_rate, duration_ms
                                 402: "MiniMax 账户余额或资源包不足",
                                 413: "MiniMax 音频文件超过 50 MB 上限",
                                 429: "MiniMax 转录触发限流，请稍后重试"}
-                    raise PipelineError("ASR_HTTP_ERROR", messages.get(response.status_code,
-                                        f"MiniMax 转录请求失败（HTTP {response.status_code}）"),
-                                        502, {"http_status": response.status_code})
+                    message = messages.get(response.status_code, f"MiniMax 转录请求失败（HTTP {response.status_code}）")
+                    raise http_error(response, message, config)
                 chunks, length = [], 0
                 for chunk in response.iter_bytes():
                     _cancelled(context)
@@ -136,11 +136,8 @@ def request_transcription(audio_bytes, *, audio_format, sample_rate, duration_ms
         result = _normalized(payload, duration_ms, config)
         result["attempts"] = attempts
         return result
-    except httpx.TransportError:
-        # There is no idempotency contract for uploaded audio. A timed-out POST
-        # may already be billable, so max_retries must not resend it.
-        raise PipelineError("ASR_NETWORK_ERROR", "MiniMax 连接中断或超时；为避免重复计费，未自动重发",
-                            502, {"attempts": attempts}) from None
+    except httpx.TransportError as error:
+        raise network_error(error, attempts) from None
     except PipelineError as error:
         error.details = {**(error.details or {}), "attempts": attempts}
         raise

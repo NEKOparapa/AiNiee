@@ -165,6 +165,9 @@ class _ConsoleFormatter(logging.Formatter):
 
 
 _REPLAY_BUFFER_SIZE = 100
+_SUCCESSFUL_POLL_RE = re.compile(
+    r'\S+ - "GET (?:/health|/api/jobs/[^/?\s]+)(?:\?\S*)? HTTP/[\d.]+" 2\d\d'
+)
 _MAX_LINE_WIDTH = 16384
 _GUI_TOTAL_CHAR_LIMIT = 16384
 _GUI_TRUNCATION_MARKER = "…（前台日志已截断，完整内容请查看日志文件）"
@@ -360,6 +363,13 @@ class _GUIHandler(logging.Handler):
     def emit(self, record: logging.LogRecord) -> None:
         try:
             line = _bound_gui_text(self.format(record))
+            # 正常轮询只写文件，避免挤占界面回放缓冲和实时推送。
+            if (
+                record.name == "uvicorn.access"
+                and record.levelno == logging.INFO
+                and _SUCCESSFUL_POLL_RE.fullmatch(line)
+            ):
+                return
             level = record.levelname
             style = getattr(record, "ainiee_gui_style", "")
             if not isinstance(style, str):

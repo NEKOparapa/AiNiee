@@ -38,13 +38,15 @@ def _assets(workspace):
             if isinstance(entry, dict) and isinstance(entry.get("file_id"), str)} if isinstance(values, list) else {}
 
 
-def _has_checkpoint(file):
-    return isinstance(_object(file.get("extra")).get("transcription_checkpoint"), dict)
+def transcription_pending(file):
+    extra = _object(file.get("extra"))
+    return (isinstance(extra.get("transcription_checkpoint"), dict)
+            or _object(extra.get("transcription")).get("status") in ("incomplete", "failed"))
 
 
 def _recognized(file, kind):
     extra = _object(file.get("extra"))
-    if kind in ("audio", "video") and _has_checkpoint(file):
+    if kind in ("audio", "video") and transcription_pending(file):
         return False
     record = _object(extra.get("transcription"))
     source_hash = _object(file.get("source_ref")).get("sha256")
@@ -107,21 +109,20 @@ def workflow_states(workspace, kind, mode=None, generation_states=None):
         return {"generate": _generation_state(files, assets, generation_states),
                 "export": _step("待导出" if ready else "待生成", f"已有 {ready} / {len(files)} 页译图可导出。")}
     recognized = sum(_recognized(file, kind) for file in files)
-    resumable = any(_has_checkpoint(file) for file in files)
+    pending = sum(transcription_pending(file) for file in files)
     recognition_status = ("已完成" if recognized == len(files) else "部分完成" if recognized
-                          else "待继续" if resumable else "待开始")
+                          else "待继续" if pending else "待开始")
     recognition_detail = f"已识别 {recognized} / {len(files)} 个文件"
-    if resumable:
-        recognition_detail += "；未完成的音频分片可继续处理"
-    items = [item for file in files for item in _items(file)]
+    if pending:
+        recognition_detail += "；请继续转录未完成的文件"
+    items = [item for file in files if not transcription_pending(file) for item in _items(file)]
     source_items = [item for item in items if _text(item.get("source_text"))]
     candidates = [item for item in source_items if item.get("translation_status", 0) in (0, 1, 2)]
     completed = sum(_translated(item) for item in candidates)
     review = sum(item.get("translation_status") == 8 for item in items)
     excluded = sum(item.get("translation_status") == 7 for item in items)
     all_excluded = bool(source_items) and all(item.get("translation_status") == 7 for item in source_items)
-    unread = sum(not _recognized(file, kind) and not any(_text(item.get("source_text")) for item in _items(file))
-                 for file in files)
+    unread = len(files) - recognized
     if review:
         translation_status = "待复核"
     elif candidates:
@@ -134,7 +135,9 @@ def workflow_states(workspace, kind, mode=None, generation_states=None):
         translation_detail += f"；已排除 {excluded} 条"
     if review:
         translation_detail += f"；待复核 {review} 条"
-    if unread:
+    if pending:
+        translation_detail += f"；{pending} 个文件转录未完成，已暂停翻译和导出"
+    elif unread:
         translation_detail += f"；{unread} 个文件尚无识别结果"
     elif not candidates and not review:
         translation_detail += ("；已有原文，但全部已排除，当前无可翻译条目" if all_excluded
@@ -156,7 +159,10 @@ def prerequisite_message(workspace, kind, mode, stages):
             if not any(_text(asset.get("translated_url")) for asset in _assets(workspace).values()):
                 return "尚无有效译图，请先生成译图后再导出。"
         return ""
-    items = [item for file in files for item in _items(file)]
+    ready = [file for file in files if not transcription_pending(file)]
+    if not ready and "recognize" not in selected and selected & {"translate", "export"}:
+        return "转录尚未完成，请先继续转录。旧字幕不会用于翻译或导出。"
+    items = [item for file in ready for item in _items(file)]
     source_ready = any(_text(item.get("source_text")) for item in items)
     empty_ready = any(_empty_recognized(file, kind) for file in files)
     if "translate" in selected and "recognize" not in selected and not (source_ready or empty_ready):

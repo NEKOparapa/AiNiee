@@ -85,7 +85,7 @@ def ensure_media_language_metadata(project, *, media_types=("audio", "image", "v
     """
     pending = []
     for file in project.files.values():
-        if file.media_type not in ("audio", "image", "video") or file.media_type not in media_types:
+        if file.media_type not in ("audio", "image", "video") or file.media_type not in media_types or file.transcription_pending:
             continue
         text_items = [item for item in file.items if isinstance(item.source_text, str) and item.source_text.strip()]
         missing = [item for item in text_items if not item.lang_code]

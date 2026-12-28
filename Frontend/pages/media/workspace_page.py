@@ -20,7 +20,7 @@ from Frontend.services.media_client import MediaClient
 from Frontend.pages.media.monitoring_panel import MediaMonitoringPanel
 from Frontend.pages.media.workflow_header import MediaWorkflowHeader
 from Frontend.pages.media.workflow_selector import MediaWorkflowSelector
-from Frontend.pages.media.workflow_state import file_workspace, prerequisite_message, workflow_states
+from Frontend.pages.media.workflow_state import file_workspace, prerequisite_message, transcription_pending, workflow_states
 from Frontend.pages.workspace.translation.language_settings_card import LanguageSettingsCard
 
 
@@ -301,16 +301,17 @@ class MediaWorkspacePage(QFrame, ConfigMixin, ToastMixin):
             return
         self.file_tree.setCurrentItem(row)
         menu = RoundMenu(parent=self)
+        resume = self.kind in ("audio", "video") and self._selected_transcription_pending()
         action = Action(FluentIcon.SYNC, self.tra("重新翻译"), triggered=lambda:
                         self.run_stages(["generate" if self.kind == "image" else "translate"], file_id=file_id))
-        action.setEnabled(not self.busy)
+        action.setEnabled(not self.busy and not resume)
         menu.addAction(action)
         if self.kind in ("audio", "video"):
-            recognize = Action(FluentIcon.SYNC, self.tra("重新转录"), triggered=lambda:
+            recognize = Action(FluentIcon.SYNC, self.tra("继续转录" if resume else "重新转录"), triggered=lambda:
                                self.run_stages(["recognize"], file_id=file_id))
             recognize.setEnabled(not self.busy)
             menu.addAction(recognize)
-            combined = Action(FluentIcon.SYNC, self.tra("重新转录并翻译"), triggered=lambda:
+            combined = Action(FluentIcon.SYNC, self.tra("继续转录并翻译" if resume else "重新转录并翻译"), triggered=lambda:
                               self.run_stages(["recognize", "translate"], file_id=file_id))
             combined.setEnabled(not self.busy)
             menu.addAction(combined)
@@ -376,7 +377,7 @@ class MediaWorkspacePage(QFrame, ConfigMixin, ToastMixin):
                        self.preview_button, self.export_button, self.source_combo, self.target_combo):
             widget.setEnabled(not value)
         if self.kind in ("audio", "video"):
-            self.preview.set_editable(not value)
+            self.preview.set_editable(not value and not self._selected_transcription_pending())
         if self.workflow_selector is not None:
             self.workflow_selector.set_busy(value)
         self.stop_button.setEnabled(value and cancellable)
@@ -689,6 +690,12 @@ class MediaWorkspacePage(QFrame, ConfigMixin, ToastMixin):
             row.setData(0, Qt.UserRole, file["file_id"])
             self._file_rows[file["file_id"]] = row
             row.setToolTip(0, path)
+            if self.kind in ("audio", "video") and transcription_pending(file):
+                record = file["extra"].get("transcription")
+                reason = record.get("message") if isinstance(record, dict) else None
+                hint = self.tra("请继续转录。旧字幕仅供查看，不参与翻译和导出。")
+                row.setText(0, f"[{self.tra('转录未完成')}] {parts[-1]}")
+                row.setToolTip(0, "\n".join(str(s) for s in (path, reason, hint) if s))
             first = first or row
             if file["file_id"] == self._selected_id:
                 selected = row
@@ -702,7 +709,13 @@ class MediaWorkspacePage(QFrame, ConfigMixin, ToastMixin):
         self._filter_files()
         self._refresh_metrics()
 
+    def _selected_transcription_pending(self):
+        files = (self.workspace or {}).get("model", {}).get("files", {})
+        return any(file["file_id"] == self._selected_id and transcription_pending(file) for file in files.values())
+
     def _file_progress(self, file):
+        if transcription_pending(file):
+            return self.tra("转录未完成")
         items = file.get("items", [])
         translated = sum(i.get("translation_status") in (1, 2) and bool(i.get("translated_text")) for i in items)
         return f"{translated}/{len(items)}" if items else self.tra("待读取原文")
@@ -732,12 +745,14 @@ class MediaWorkspacePage(QFrame, ConfigMixin, ToastMixin):
     def _refresh_metrics(self, *unused):
         files = list((self.workspace or {}).get("model", {}).get("files", {}).values())
         generation = self.kind == "image" and self._image_mode() == "generation"
-        completed = total = 0
+        completed = total = pending = 0
         for file in files:
             if generation:
                 state = self._generation_status(file)
                 total += 1
                 completed += state == "complete"
+            elif transcription_pending(file):
+                pending += 1
             else:
                 items = file.get("items", [])
                 candidates = [item for item in items if item.get("translation_status", 0) in (0, 1, 2)]
@@ -751,6 +766,8 @@ class MediaWorkspacePage(QFrame, ConfigMixin, ToastMixin):
             if isinstance(live_total, (int, float)) and isinstance(live_done, (int, float)) and live_total > 0:
                 total, completed = int(live_total), min(int(live_total), max(0, int(live_done)))
         stage = self._run_state
+        if pending and not running and stage in ("", "已完成"):
+            stage = "部分完成" if pending < len(files) else "待继续"
         if not stage:
             stage = "已完成" if total and completed == total else "待继续" if completed else "待开始"
         elapsed = time.monotonic() - self._run_started if running else self._run_elapsed
@@ -814,7 +831,7 @@ class MediaWorkspacePage(QFrame, ConfigMixin, ToastMixin):
         else:
             self.preview.set_file(file, source_url=source, headers=self.client.headers)
         if self.kind in ("audio", "video"):
-            self.preview.set_editable(not self.busy)
+            self.preview.set_editable(not self.busy and not transcription_pending(file))
 
     def _translation_edited(self, identifier, text):
         if self.kind not in ("audio", "video") or self.busy or not self.workspace:
@@ -931,8 +948,7 @@ class MediaWorkspacePage(QFrame, ConfigMixin, ToastMixin):
             return
         workspace_id = self.workspace["workspace_id"]
         states = workflow_states(selected_workspace, self.kind, self._image_mode())
-        recognition_config = {"retranscribe": file_id is not None or self.kind != "video"
-                              or states.get("recognize", {}).get("status") == "已完成"}
+        recognition_config = {"retranscribe": states.get("recognize", {}).get("status") == "已完成"}
         if self.kind in ("audio", "video") and "recognize" in stages:
             provider_config = self._audio_recognition_config()
             if provider_config is None:
@@ -941,7 +957,7 @@ class MediaWorkspacePage(QFrame, ConfigMixin, ToastMixin):
         prepare = self._prepare_checkpoint()
         config = {"source_language": self.source_combo.currentData(), "target_language": self.target_combo.currentData(),
                   "retranslate": True}
-        if self.kind == "video" and file_id is None:
+        if self.kind in ("audio", "video") and file_id is None:
             previous_target = self.workspace["model"].get("translation_context", {}).get("target_language")
             config["retranslate"] = (bool(previous_target and previous_target != config["target_language"])
                                      or states.get("translate", {}).get("status") == "已完成")

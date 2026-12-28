@@ -86,7 +86,7 @@
             "vad_threshold": 0.35,
             "export": {
                 "format": "srt",
-                "mode": "bilingual",
+                "mode": "translated",
                 "suffix": "_subtitles"
             }
         }
@@ -100,7 +100,7 @@
             "vad_threshold": 0.35,
             "export": {
                 "format": "srt",
-                "mode": "bilingual",
+                "mode": "translated",
                 "suffix": "_subtitles"
             }
         }

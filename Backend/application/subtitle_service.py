@@ -203,6 +203,8 @@ def _plan_targets(project, options):
             skipped.append({"file_id": cache_file.file_id, "path": cache_file.storage_path, "reason": "not_audio"})
             continue
         try:
+            if cache_file.transcription_pending:
+                raise PipelineError("ASR_INCOMPLETE", "该文件转录未完成，已跳过字幕导出，请继续转录", 409)
             destination = _destination(root, cache_file, options)
             key = os.path.normcase(str(destination))
             if key in source_paths:

@@ -55,6 +55,11 @@ def transcribe_model(model, config=None, context=None) -> dict:
     if not files:
         raise PipelineError("ASR_NO_AUDIO", "中间模型中没有音频文件", 400)
     configs = {kind: resolve_transcription_config(config, kind=kind) for kind in {f.media_type for f in files}}
+    # A cancelled full rerun can leave queued files untouched. Their old rows
+    # remain available for review, but must not be used as fresh transcripts.
+    for file in files:
+        if configs[file.media_type].retranscribe:
+            file.extra["transcription"] = {"status": "incomplete"}
     workers = next(iter(configs.values())).user_thread_counts
     report = {
         "total": len(files), "succeeded": 0, "skipped": 0, "failed": 0,
@@ -153,6 +158,22 @@ def transcribe_model(model, config=None, context=None) -> dict:
     return {"status": status, "model": project, "report": report}
 
 
+def _file_errors(identity, error, chunk_report):
+    failures = (chunk_report or {}).get("errors", [])
+    if not failures:
+        return [{**identity, "code": error.code, "message": error.message}]
+    entries = []
+    for failure in failures:
+        message = failure["message"]
+        if "index" in failure:
+            start = failure["start_ms"] / 1000
+            end = failure["end_ms"] / 1000
+            message = (f"第 {failure['index'] + 1}/{chunk_report['total']} 个分片"
+                       f"（{start:g}–{end:g} 秒）：{message}")
+        entries.append({**identity, "code": failure["code"], "message": message})
+    return entries
+
+
 def _transcribe_file(project, resolved, context, request_executor) -> dict:
     """Preserve other media and commit each complete audio result atomically.
 
@@ -184,20 +205,21 @@ def _transcribe_file(project, resolved, context, request_executor) -> dict:
         identity = {"file_id": cache_file.file_id, "path": cache_file.storage_path}
         request_started = False
         chunk_report = None
+        failures = []
         try:
             if cache_file.media_type == "video":
                 from Backend.infrastructure.transcription.video_audio import prepare_video_audio, verified_video_source
                 # A transcript must never be reused against a modified video.
                 verified_video_source(cache_file)
-            has_checkpoint = isinstance(cache_file.extra.get("transcription_checkpoint"), dict)
             previous = cache_file.extra.get("transcription", {})
             complete_empty = (isinstance(previous, dict) and previous.get("status") == "complete"
                               and previous.get("source_sha256") == cache_file.source_ref.get("sha256"))
-            if not resolved.retranscribe and not has_checkpoint and (
+            if not resolved.retranscribe and not cache_file.transcription_pending and (
                     complete_empty or any(item.source_text.strip() for item in cache_file.items)):
                 report["skipped"] += 1
                 report["files"].append({**identity, "status": "skipped", "segment_count": len(cache_file.items)})
             else:
+                cache_file.extra["transcription"] = {"status": "incomplete"}
                 audio_reference, audio_metadata = cache_file.source_ref, cache_file.media_metadata
                 if cache_file.media_type == "video":
                     artifact = prepare_video_audio(project.project_id, cache_file, context)
@@ -311,16 +333,15 @@ def _transcribe_file(project, resolved, context, request_executor) -> dict:
                 report["files"].append({**identity, "status": "cancelled",
                                         **({"chunks": chunk_report} if chunk_report is not None else {})})
                 break
-            entry = {**identity, "code": error.code, "message": error.message}
-            report["errors"].append(entry)
-            report["failed"] += 1
-            report["files"].append({**entry, "status": "failed",
-                                    **({"chunks": chunk_report} if chunk_report is not None else {})})
+            failures = _file_errors(identity, error, chunk_report)
         except Exception:
             # Provider/transport exception strings may contain credentials or a
             # Data URI; do not copy them into results, model metadata, or logs.
-            entry = {**identity, "code": "ASR_INTERNAL_ERROR", "message": "转录处理失败，请检查音频与接口配置"}
-            report["errors"].append(entry)
+            failures = [{**identity, "code": "ASR_INTERNAL_ERROR", "message": "转录处理失败，请检查音频与接口配置"}]
+        if failures:
+            entry = failures[0]
+            cache_file.extra["transcription"] = {"status": "failed", "code": entry["code"], "message": entry["message"]}
+            report["errors"].extend(failures)
             report["failed"] += 1
             report["files"].append({**entry, "status": "failed",
                                     **({"chunks": chunk_report} if chunk_report is not None else {})})

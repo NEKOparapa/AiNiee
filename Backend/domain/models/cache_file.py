@@ -46,6 +46,15 @@ class CacheFile(ThreadSafeCache, ExtraMixin):
         # Readers also use a native Path here before assigning the cache key.
         return posixpath.basename(os.fspath(self.storage_path).replace("\\", "/"))
 
+    @property
+    def transcription_pending(self) -> bool:
+        """An older transcript can still be present while its replacement is incomplete."""
+        if self.media_type not in ("audio", "video"):
+            return False
+        record = self.extra.get("transcription")
+        return (isinstance(self.extra.get("transcription_checkpoint"), dict)
+                or isinstance(record, dict) and record.get("status") in ("incomplete", "failed"))
+
     def add_item(self, item: CacheItem) -> None:
         """线程安全添加缓存项"""
         with self._lock:
