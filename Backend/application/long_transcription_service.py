@@ -3,12 +3,14 @@ import copy
 import math
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import nullcontext
+from difflib import SequenceMatcher
 from pathlib import Path
 
 from Backend.application.execution_context import ExecutionContext
 from Backend.application.pipeline_common import PipelineError
+from Backend.application.subtitle_segmentation import needs_refinement, trim_overlaps
 from Backend.infrastructure.files.pipeline_support import file_sha256
-from Backend.infrastructure.transcription.audio_chunks import prepare_audio_chunks
+from Backend.infrastructure.transcription.audio_chunks import prepare_audio_chunks, subtitle_slices
 from Backend.infrastructure.transcription.chunk_merge import merge_chunk_results
 from Backend.infrastructure.transcription.deepseek import MAX_DURATION_MS as DEEPSEEK_MAX_DURATION_MS
 
@@ -79,6 +81,91 @@ def _safe_result(result, duration_ms):
             "language": language if isinstance(language, str) else None,
             "usage": _usage(result.get("usage")), "attempts": _attempts(result.get("attempts")),
             "warnings": warnings}
+
+
+def refine_subtitles(result, path, resolved, context, requester, executor, usage, *, prepared=None):
+    """Optionally retry only coarse spans. Never discard a usable first pass on failure."""
+    if not resolved.refine_long_subtitles:
+        return
+    segments = trim_overlaps(result["segments"])
+    candidates = {i for i, row in enumerate(segments) if needs_refinement(row)}
+    if not candidates:
+        return
+    warnings = result.setdefault("warnings", [])
+    config = resolved.to_request_config()
+
+    def request(audio, duration):
+        if context.is_cancelled():
+            raise PipelineError("ASR_CANCELLED", "转录已取消", 409, {"attempts": 0})
+        return requester(audio, audio_format="wav", sample_rate=source.sample_rate,
+                         duration_ms=duration, config=config,
+                         context=ExecutionContext(source=context.source), retry_context=context)
+
+    def refine(segment, target):
+        refined = []
+        for left, right, audio in subtitle_slices(source, segment["start_ms"], segment["end_ms"], target, context):
+            try:
+                reply = (executor.submit(request, audio, right - left).result() if executor is not None
+                         else request(audio, right - left))
+            except PipelineError as error:
+                usage["requests"] += _attempts((error.details or {}).get("attempts"))
+                raise
+            usage["requests"] += _attempts(reply.get("attempts"))
+            for key, value in _usage(reply.get("usage")).items():
+                usage[key] += value
+            if context.is_cancelled():
+                raise PipelineError("ASR_CANCELLED", "转录已取消", 409)
+            rows = _safe_result(reply, right - left)["segments"]
+            if not rows or not all(row["text"].strip() for row in rows):
+                return [segment]
+            for row in rows:
+                for timed in [row, *row.get("words", [])]:
+                    timed["start_ms"] += left
+                    timed["end_ms"] += left
+                if segment.get("speaker_id") is not None:
+                    row["speaker_id"] = segment["speaker_id"]
+            # At most one further pass for a slice still missing timestamps.
+            if target == 50_000 and len(rows) == 1 and needs_refinement(rows[0]):
+                rows = refine({**rows[0], "start_ms": left, "end_ms": right}, 18_000)
+            refined.extend(rows)
+        original = "".join(segment["text"].split())
+        replacement = "".join("".join(row["text"].split()) for row in refined)
+        if (len(refined) < 2 or not .6 <= len(replacement) / len(original) <= 1.8
+                or SequenceMatcher(None, original, replacement, autojunk=False).ratio() < .5):
+            return [segment]
+        return refined
+
+    output = []
+    replaced = 0
+    processed = 0
+    try:
+        preparation = (nullcontext(prepared) if prepared is not None else
+                       prepare_audio_chunks(path, chunk_overlap_ms=0, vad_threshold=resolved.vad_threshold,
+                                            context=context))
+        with preparation as source:
+            result["speech_intervals"] = source.speech_intervals
+            for i, segment in enumerate(segments):
+                rows = [segment]
+                if i in candidates:
+                    # Text-only providers will never improve the timestamps
+                    # on a second pass over a 50-second slice.
+                    long_span = segment["end_ms"] - segment["start_ms"] > 52_000
+                    text_only = any(w.get("code") == "ASR_NO_SENTENCE_TIMESTAMPS" for w in warnings)
+                    target = 50_000 if long_span and not text_only else 18_000
+                    rows = refine(segment, target)
+                replaced += int(len(rows) > 1)
+                output.extend(rows)
+                processed += 1
+    except Exception as error:
+        if context.is_cancelled() or isinstance(error, PipelineError) and error.code == "ASR_CANCELLED":
+            raise PipelineError("ASR_CANCELLED", "转录已取消", 409) from None
+        # Avoid further paid attempts after a provider or decoding failure.
+        output.extend(segments[processed:])
+    result["segments"] = output
+    result["text"] = "\n".join(row["text"] for row in output)
+    if replaced < len(candidates):
+        warnings.append({"code": "ASR_REFINEMENT_FALLBACK",
+                         "message": "部分超长字幕重新识别失败或内容差异过大，已保留原文并在本地拆分"})
 
 
 def _checkpoint(cache_file, prepared, resolved):
@@ -196,6 +283,7 @@ def transcribe_long_audio(cache_file, path, resolved, context, requester, *, aud
                              config=request_config, context=request_context, retry_context=context)
 
         pending = {}
+        shared_executor = executor
         pool = (nullcontext(executor) if executor is not None else
                 ThreadPoolExecutor(max_workers=resolved.user_thread_counts, thread_name_prefix="asr-request"))
         with pool as executor:
@@ -273,10 +361,17 @@ def transcribe_long_audio(cache_file, path, resolved, context, requester, *, aud
             report["errors"].append({"code": "ASR_INVALID_CHUNK_RESULT", "message": "转录分片合并失败，请检查返回结果"})
             return {"status": "failed", "report": report}
         result["warnings"] = report["warnings"] + prepared.report.get("warnings", []) + result.get("warnings", [])
+        try:
+            refine_subtitles(result, path, resolved, context, requester, shared_executor, report["usage"], prepared=prepared)
+        except PipelineError as error:
+            if error.code == "ASR_CANCELLED":
+                return {"status": "cancelled", "report": report}
+            raise
         languages = {value.get("language") for value in completed.values() if value.get("language")}
         result["language"] = next(iter(languages)) if len(languages) == 1 else None
         result["attempts"] = report["usage"]["requests"]
         result["duration_ms"] = prepared.duration_ms
+        result["speech_intervals"] = prepared.speech_intervals
         result["usage"] = {key: report["usage"][key] for key in USAGE_KEYS}
         report["merge"] = result.get("report", {})
         return {"status": "success", "result": result, "report": report}

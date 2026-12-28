@@ -6,6 +6,7 @@ import re
 from tempfile import NamedTemporaryFile
 
 from Backend.application.pipeline_common import PipelineError
+from Backend.application.subtitle_segmentation import split_caption, trim_overlaps, wrap_lines
 from Backend.core.paths import user_data_root
 from Backend.domain.models.cache_item import TranslationStatus
 from Backend.domain.models.intermediate import parse_model, validate_storage_path
@@ -69,42 +70,61 @@ def _clean_text(value):
     return "\n".join(line.strip() for line in text.split("\n") if line.strip())
 
 
-def _cue_text(item, options, warnings, file_id):
+def _cue_lines(item, options, warnings, file_id):
     source = _clean_text(item.source_text)
     if options["mode"] == "source":
-        return source, False
+        return (source,), False
     translated = _clean_text(item.translated_text)
     translated = translated if item.translation_status in (TranslationStatus.TRANSLATED, TranslationStatus.POLISHED) else ""
     if not translated:
         warnings.append({"file_id": file_id, "item_id": item.item_id, "code": "UNTRANSLATED_FALLBACK",
                          "message": "片段没有有效译文，已回退原文"})
-        return source, True
+        return (source,), True
     if options["mode"] == "translated" or not source:
-        return translated, False
+        return (translated,), False
     parts = (source, translated) if options["bilingual_order"] == "source_first" else (translated, source)
-    return "\n".join(parts), False
+    return parts, False
 
 
 def _collect_cues(cache_file, options, report):
-    cues = []
+    originals = []
     for item in cache_file.items:
         locator = item.locator or {}
         start, end = locator.get("start_ms"), locator.get("end_ms")
         if locator.get("kind") not in ("audio", "video") or type(start) is not int or type(end) is not int or start < 0 or end <= start:
             raise PipelineError("INVALID_AUDIO_TIMESTAMPS", "字幕片段必须提供有效的 audio.start_ms/end_ms",
                                 details={"item_id": item.item_id})
-        text, fallback = _cue_text(item, options, report["warnings"], cache_file.file_id)
+        lines, fallback = _cue_lines(item, options, report["warnings"], cache_file.file_id)
         if fallback:
             report["untranslated_items"] += 1
-        if not text:
+        if not any(lines):
             report["warnings"].append({"file_id": cache_file.file_id, "item_id": item.item_id,
                                        "code": "EMPTY_SUBTITLE_TEXT", "message": "空文本片段未写出"})
             continue
-        cues.append({"start_ms": start, "end_ms": end, "text": text,
-                     "speaker": locator.get("speaker_id") or "", "item_id": item.item_id})
-    if not cues:
+        originals.append({"start_ms": start, "end_ms": end, "lines": lines,
+                          "speaker_id": locator.get("speaker_id"), "item_id": item.item_id})
+    if not originals:
         raise PipelineError("NO_SUBTITLE_TEXT", "音频尚无带时间戳的字幕文本，请先完成转录")
     # Sorting a new list preserves the model's segment order and stable identities.
+    originals.sort(key=lambda cue: (cue["start_ms"], cue["end_ms"]))
+    cues = []
+    estimated = 0
+    # Keep intentional overlaps in manually authored subtitles.
+    if cache_file.extra.get("transcription"):
+        originals = trim_overlaps(originals)
+    for entry in originals:
+        start, end = entry["start_ms"], entry["end_ms"]
+        parts = list(split_caption(entry["lines"], start, end))
+        estimated += int(len(parts) > 1 or parts[-1][2] != end)
+        for lines, left, right in parts:
+            text = "\n".join(lines)
+            if options["format"] != "lrc":
+                text = wrap_lines(text)
+            cues.append({"start_ms": left, "end_ms": right, "text": text,
+                         "speaker": entry["speaker_id"] or "", "item_id": entry["item_id"]})
+    if estimated:
+        report["warnings"].append({"file_id": cache_file.file_id, "code": "SUBTITLE_ESTIMATED_TIMING",
+                                   "message": f"{estimated} 条超长字幕已按文本估算显示时间，请复核时间轴"})
     cues.sort(key=lambda cue: (cue["start_ms"], cue["end_ms"]))
     if any(cue["start_ms"] < previous["end_ms"] for previous, cue in zip(cues, cues[1:])):
         report["warnings"].append({"file_id": cache_file.file_id, "code": "OVERLAPPING_CUES",

@@ -32,6 +32,9 @@ class AudioTranslationSettingsPage(GroupedSettingsPage):
         self.chunk_duration_spin.setSuffix(self.tra(" 秒"))
         audio.add_field("长音频切片时长", self.chunk_duration_spin,
                         "超过 5 分钟的本地音频会按语音停顿切片，并恢复原始时间轴。此值是目标长度，实际切点会随停顿调整。")
+        self.refine_switch = SwitchButton(self.editor)
+        audio.add_field("超长字幕重新识别", self.refine_switch,
+                        "超长字幕默认在本地自动拆分。开启后，转录时会对缺少词级时间戳的长段分片重新识别，可能额外计费。")
 
         export = self._add_section("结果导出", FluentIcon.SHARE,
                                   "用于视频项目的字幕导出" if self.kind == "video" else "用于音频项目的字幕导出",
@@ -50,6 +53,7 @@ class AudioTranslationSettingsPage(GroupedSettingsPage):
                          "添加在文件名末尾、扩展名前；留空不添加后缀。")
 
         self.speaker_switch.checkedChanged.connect(self._schedule_save)
+        self.refine_switch.checkedChanged.connect(self._schedule_save)
         self.chunk_duration_spin.valueChanged.connect(self._schedule_save)
         self.export_format_combo.currentIndexChanged.connect(self._schedule_save)
         self.export_mode_combo.currentIndexChanged.connect(self._schedule_save)
@@ -62,6 +66,7 @@ class AudioTranslationSettingsPage(GroupedSettingsPage):
 
     def _load_fields(self, values):
         self.speaker_switch.setChecked(values["speaker_diarization_enabled"])
+        self.refine_switch.setChecked(values["refine_long_subtitles"])
         self.chunk_duration_spin.setValue(values["chunk_duration_seconds"])
         self.export_format_combo.setCurrentIndex(self.export_format_combo.findData(values["export"]["format"]))
         self.export_mode_combo.setCurrentIndex(self.export_mode_combo.findData(values["export"]["mode"]))
@@ -70,6 +75,7 @@ class AudioTranslationSettingsPage(GroupedSettingsPage):
     def _form_values(self):
         return {
             "speaker_diarization_enabled": self.speaker_switch.isChecked(),
+            "refine_long_subtitles": self.refine_switch.isChecked(),
             "chunk_duration_seconds": self.chunk_duration_spin.value(),
             "export": {
                 "format": self.export_format_combo.currentData(),

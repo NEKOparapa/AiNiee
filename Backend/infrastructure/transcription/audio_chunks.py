@@ -1,6 +1,7 @@
 """Cancellable, sample-accurate audio normalization and overlapping VAD chunks."""
 from contextlib import contextmanager
 from dataclasses import dataclass
+from io import BytesIO
 import math
 import os
 from pathlib import Path
@@ -37,6 +38,7 @@ class PreparedAudio:
     chunks: list[AudioChunk]
     speech_intervals: list[dict[str, int]]
     report: dict
+    normalized_path: Path | None = None
 
 
 def _normalize_audio(source, destination, context):
@@ -123,7 +125,7 @@ def _write_chunk(stream, destination, start_ms, end_ms, total_samples, context):
     end = min(total_samples, end_ms * SAMPLE_RATE // 1000)
     stream.setpos(start)
     remaining = end - start
-    with wave.open(str(destination), "wb") as output:
+    with wave.open(str(destination) if isinstance(destination, Path) else destination, "wb") as output:
         output.setnchannels(1)
         output.setsampwidth(2)
         output.setframerate(SAMPLE_RATE)
@@ -198,4 +200,24 @@ def prepare_audio_chunks(path, *, chunk_duration_ms=240000, chunk_overlap_ms=200
             "forced_cuts": sum(cut["kind"] == "hard" for cut in cuts), "cuts": cuts,
             "warnings": [] if speech_found else [{"code": "VAD_NO_SPEECH", "message": "未检测到明确语音；仍完整保留全部音频供转录"}],
         }
-        yield PreparedAudio(duration_ms, SAMPLE_RATE, chunks, detected.speech_intervals, report)
+        yield PreparedAudio(duration_ms, SAMPLE_RATE, chunks, detected.speech_intervals, report, normalized)
+
+
+def subtitle_slices(prepared, start_ms, end_ms, target_ms, context):
+    """Yield short non-overlapping WAVs for one coarse ASR interval only."""
+    if not prepared.normalized_path or not 0 <= start_ms < end_ms <= prepared.duration_ms:
+        raise PipelineError("AUDIO_CHUNK_FAILED", "无法定位超长字幕对应的音频")
+    intervals = [{"start_ms": max(start_ms, span["start_ms"]) - start_ms,
+                  "end_ms": min(end_ms, span["end_ms"]) - start_ms}
+                 for span in prepared.speech_intervals
+                 if span["start_ms"] < end_ms and span["end_ms"] > start_ms]
+    cores, _ = _core_plan(end_ms - start_ms, intervals, target_ms)
+    if len(cores) > 1 and cores[-1][1] - cores[-1][0] < 1500:
+        cores[-2:] = [(cores[-2][0], cores[-1][1])]
+    with wave.open(str(prepared.normalized_path), "rb") as stream:
+        for left, right in cores:
+            check_cancelled(context)
+            begin, finish = start_ms + left, start_ms + right
+            destination = BytesIO()
+            _write_chunk(stream, destination, begin, finish, stream.getnframes(), context)
+            yield begin, finish, destination.getvalue()

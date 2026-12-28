@@ -9,6 +9,7 @@ from Frontend.core.image_generation_config import MAX_SEED, normalize_generation
 DEFAULT_AUDIO_TRANSLATION_SETTINGS = {
     "language_hints": [],
     "speaker_diarization_enabled": False,
+    "refine_long_subtitles": False,
     "chunk_duration_seconds": 240,
     "chunk_overlap_seconds": 2,
     "vad_threshold": 0.35,
@@ -94,7 +95,8 @@ def read_audio_translation_settings(config):
     _require_object(config, "音频翻译配置必须是对象。")
     result = copy.deepcopy(DEFAULT_AUDIO_TRANSLATION_SETTINGS)
     legacy = _active_provider(config, "transcription_platforms", "active_transcription_platform")
-    _merge_known(result, {key: value for key, value in legacy.items() if key != "export"})
+    _merge_known(result, {key: value for key, value in legacy.items()
+                          if key not in ("export", "refine_long_subtitles")})
     current = _require_object(config.get("audio_translation_settings", {}), "音频翻译设置必须是对象。")
     return _merge_known(result, current)
 
@@ -137,6 +139,8 @@ def normalize_audio_translation_settings(values):
         raise ValueError("语言提示请使用受支持的小写短码，例如 zh、en、ja，不接受 zh-CN 等地区码。")
     if type(result["speaker_diarization_enabled"]) is not bool:
         raise ValueError("说话人分离必须是开启或关闭。")
+    if type(result["refine_long_subtitles"]) is not bool:
+        raise ValueError("超长字幕重新识别必须是开启或关闭。")
     for key, label, lower, upper in (
         ("chunk_duration_seconds", "长音频切片时长", 30, 290),
     ):

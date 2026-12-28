@@ -33,6 +33,7 @@ class TranscriptionOptions(RequestModel):
     stream: bool | None = None
     max_retries: int | None = Field(default=None, ge=0, le=5)
     retranscribe: bool | None = None
+    refine_long_subtitles: bool | None = Field(default=None, strict=True)
     chunk_duration_seconds: int | None = Field(default=None, ge=30, le=290, strict=True)
     chunk_overlap_seconds: float | None = Field(default=None, ge=0.5, le=5)
     user_thread_counts: int | None = Field(default=None, ge=1, le=64, strict=True)

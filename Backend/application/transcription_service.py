@@ -7,6 +7,7 @@ from pathlib import Path
 
 from Backend.application.execution_context import ExecutionContext
 from Backend.application.pipeline_common import PipelineError
+from Backend.application.subtitle_segmentation import split_segments
 from Backend.domain.config.transcription_config import resolve_transcription_config
 from Backend.domain.models.cache_item import CacheItem, TranslationStatus
 from Backend.domain.models.intermediate import parse_model
@@ -275,16 +276,28 @@ def _transcribe_file(project, resolved, context, request_executor) -> dict:
                     for key in ("duration", "input_tokens", "output_tokens", "total_tokens"):
                         report["usage"][key] += result.get("usage", {}).get(key, 0)
                 request_started = False
+                for segment in result["segments"]:
+                    start_ms, end_ms = segment["start_ms"], segment["end_ms"]
+                    if type(start_ms) is not int or type(end_ms) is not int or not 0 <= start_ms < end_ms <= duration_ms:
+                        raise PipelineError("ASR_INVALID_RESPONSE", "转录时间戳不在有效音频范围内", 502)
+                if chunk_report is None and resolved.refine_long_subtitles:
+                    from Backend.application.long_transcription_service import refine_subtitles
+                    refine_subtitles(result, path, resolved, context, request_transcription, request_executor, report["usage"])
+                    result["attempts"] = report["usage"]["requests"]
                 if chunk_report is None and file_sha256(path).lower() != audio_reference["sha256"].lower():
                     raise PipelineError("ASR_SOURCE_CHANGED", "转录期间音频原文件发生变化，请重新读取", 409)
                 if cache_file.media_type == "video":
                     verified_video_source(cache_file)
                 old_indices = [item.text_index for item in cache_file.items]
                 items = []
-                for index, segment in enumerate(result["segments"]):
+                segments, estimated = split_segments(result["segments"], result.get("speech_intervals", ()))
+                if estimated:
+                    result.setdefault("warnings", []).append({
+                        "code": "ASR_ESTIMATED_SUBTITLE_TIMING",
+                        "message": f"{estimated} 段超长字幕缺少精确时间戳，已按文本估算显示时间，请复核时间轴",
+                    })
+                for index, segment in enumerate(segments):
                     start_ms, end_ms = segment["start_ms"], segment["end_ms"]
-                    if type(start_ms) is not int or type(end_ms) is not int or not 0 <= start_ms < end_ms <= duration_ms:
-                        raise PipelineError("ASR_INVALID_RESPONSE", "转录时间戳不在有效音频范围内", 502)
                     text_index = old_indices[index] if index < len(old_indices) else next_index
                     if index >= len(old_indices):
                         next_index += 1

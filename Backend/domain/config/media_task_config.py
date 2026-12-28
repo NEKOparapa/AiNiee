@@ -8,6 +8,7 @@ from Backend.domain.config.media_concurrency import normalize_media_concurrency
 DEFAULT_AUDIO_TRANSLATION_SETTINGS = {
     "language_hints": [],
     "speaker_diarization_enabled": False,
+    "refine_long_subtitles": False,
     "chunk_duration_seconds": 240,
     "chunk_overlap_seconds": 2,
     "vad_threshold": 0.35,
@@ -64,7 +65,8 @@ def migrate_media_task_settings(config):
     if isinstance(audio, dict):
         legacy = _active_platform(config, "transcription_platforms", "active_transcription_platform")
         changed = _fill_missing(audio, DEFAULT_AUDIO_TRANSLATION_SETTINGS,
-                                {key: value for key, value in legacy.items() if key != "export"}) or changed
+                                {key: value for key, value in legacy.items()
+                                 if key not in ("export", "refine_long_subtitles")}) or changed
 
     if "video_translation_settings" not in config:
         config["video_translation_settings"] = {}
@@ -127,6 +129,8 @@ def validate_audio_translation_settings(settings):
         raise ValueError("语言提示最多包含 4 个受支持的小写语言代码")
     if type(values["speaker_diarization_enabled"]) is not bool:
         raise ValueError("说话人分离必须是布尔值")
+    if type(values["refine_long_subtitles"]) is not bool:
+        raise ValueError("超长字幕重新识别必须是布尔值")
     for key, lower, upper in (("chunk_duration_seconds", 30, 290),):
         if type(values[key]) is not int or not lower <= values[key] <= upper:
             raise ValueError(f"{key} 必须为 {lower} 至 {upper} 的整数")

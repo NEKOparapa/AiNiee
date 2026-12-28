@@ -37,6 +37,7 @@ _OVERRIDE_FIELDS = frozenset({
     "app_id", "resource_id", "user_thread_counts",
     "language_hints", "speaker_diarization_enabled", "keep_dialect", "stream", "max_retries", "retranscribe",
     "chunk_duration_seconds", "chunk_overlap_seconds", "chunk_concurrency", "vad_threshold",
+    "refine_long_subtitles",
 })
 
 
@@ -60,6 +61,7 @@ class TranscriptionConfig:
     chunk_overlap_seconds: float = 2
     user_thread_counts: int = 3
     vad_threshold: float = 0.35
+    refine_long_subtitles: bool = False
 
     @classmethod
     def read_snapshot(cls) -> dict:
@@ -102,6 +104,7 @@ class TranscriptionConfig:
         result = asdict(self)
         result["language_hints"] = list(self.language_hints)
         result.pop("retranscribe")
+        result.pop("refine_long_subtitles")
         return result
 
 
@@ -138,13 +141,13 @@ def resolve_transcription_config(config=None, *, kind="audio") -> TranscriptionC
         values = asdict(TranscriptionConfig())
         # Saved timeouts are retired; only an explicit per-call override may change the default.
         values.update({key: copy.deepcopy(value) for key, value in platform.items()
-                       if key in values and key not in {"provider_id", "request_timeout"}})
+                       if key in values and key not in {"provider_id", "request_timeout", "refine_long_subtitles"}})
         task_settings = snapshot.get(f"{kind}_translation_settings")
         if not isinstance(task_settings, dict):
             raise PipelineError("ASR_CONFIG_ERROR", "音译设置必须为对象", 400)
         values.update({key: copy.deepcopy(value) for key, value in task_settings.items()
                        if key in ("language_hints", "speaker_diarization_enabled", "chunk_duration_seconds",
-                                  "chunk_overlap_seconds", "vad_threshold")})
+                                  "chunk_overlap_seconds", "vad_threshold", "refine_long_subtitles")})
         values.update(overrides)
         values["provider_id"] = provider_id
 
@@ -216,7 +219,7 @@ def resolve_transcription_config(config=None, *, kind="audio") -> TranscriptionC
     retries = values["max_retries"]
     if isinstance(retries, bool) or not isinstance(retries, int) or not 0 <= retries <= 5:
         raise PipelineError("ASR_CONFIG_ERROR", "转录重试次数必须为 0 至 5 的整数", 400)
-    for key in ("speaker_diarization_enabled", "keep_dialect", "stream", "retranscribe"):
+    for key in ("speaker_diarization_enabled", "keep_dialect", "stream", "retranscribe", "refine_long_subtitles"):
         if not isinstance(values[key], bool):
             raise PipelineError("ASR_CONFIG_ERROR", "转录开关必须为布尔值", 400)
     hints = values["language_hints"]

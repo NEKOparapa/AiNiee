@@ -81,6 +81,7 @@
         "audio_translation_settings": {
             "language_hints": [],
             "speaker_diarization_enabled": false,
+            "refine_long_subtitles": false,
             "chunk_duration_seconds": 240,
             "chunk_overlap_seconds": 2,
             "vad_threshold": 0.35,
@@ -95,6 +96,7 @@
         "video_translation_settings": {
             "language_hints": [],
             "speaker_diarization_enabled": false,
+            "refine_long_subtitles": false,
             "chunk_duration_seconds": 240,
             "chunk_overlap_seconds": 2,
             "vad_threshold": 0.35,
