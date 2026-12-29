@@ -1,4 +1,5 @@
 import time
+from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import QLayout, QWidget, QVBoxLayout
 from qfluentwidgets import (FlowLayout,FluentIcon as FIF)
 
@@ -33,6 +34,7 @@ class MonitoringPage(ConfigMixin, Base, QWidget):
         self.add_speed_card(self.head_hbox)
         self.add_error_requests_card(self.head_hbox)
         self.add_stability_card(self.head_hbox)
+        self.node_cards = []
 
         # 添加到主容器
         self.container.addWidget(self.head_hbox_container, 1)
@@ -152,6 +154,33 @@ class MonitoringPage(ConfigMixin, Base, QWidget):
         parent.addWidget(self.stability)
 
 
+    def update_node_speeds(self, rows):
+        while len(self.node_cards) > len(rows):
+            card = self.node_cards.pop()
+            self.head_hbox.removeWidget(card)
+            card.hide()
+            card.deleteLater()
+        for index, row in enumerate(rows):
+            if index == len(self.node_cards):
+                card = DashboardCard(title="", value="--", unit="T/S", icon=FIF.SPEED_HIGH)
+                card.setFixedSize(204, 204)
+                card.titleLabel.setTextFormat(Qt.PlainText)
+                self.head_hbox.addWidget(card)
+                self.node_cards.append(card)
+                card.show()
+            card = self.node_cards[index]
+            name = " ".join(row["name"].split())
+            metrics = card.titleLabel.fontMetrics()
+            suffix = " " + self.tra("均速")
+            card.set_title(metrics.elidedText(name, Qt.ElideRight, 144 - metrics.horizontalAdvance(suffix)) + suffix)
+            card.titleLabel.setToolTip(name)
+            speed = row.get("tps")
+            kilo = speed is not None and speed >= 1000
+            card.set_unit("KT/S" if kilo else "T/S")
+            card.set_value("--" if speed is None else f"{speed / (1000 if kilo else 1):.2f}")
+        self.head_hbox.invalidate()
+        self.head_hbox_container.updateGeometry()
+
     # 监控页面更新事件
     def data_update(self, event: int, data: dict) -> None:
         data = dict(data or {})
@@ -160,6 +189,9 @@ class MonitoringPage(ConfigMixin, Base, QWidget):
             data.update(statistics)
         if "project_id" in data and data["project_id"] != self.data.get("project_id"):
             self.data = {"project_id": data["project_id"]}
+            self.update_node_speeds([])
+        if "node_speeds" in data:
+            self.update_node_speeds(data["node_speeds"])
         if data or Base.work_status in (Base.STATUS.STOPING, Base.STATUS.TASKING):
             self.update_line(event, data)
             self.update_time(event, data)

@@ -103,6 +103,20 @@ class LocalNodes(unittest.TestCase):
             self.assertFalse(self.call(cfg)[0])
         self.assertEqual([len(s.calls) for s in self.servers], [1, 3])
 
+    def test_node_output_speed_uses_one_clock(self):
+        from unittest.mock import patch
+        self.nodes[0]["name"] = "RTX 4070"
+        pool = self.config(node_mode="round")._node_pool
+        self.assertEqual(pool.speeds(), [{"name": "RTX 4070", "tps": None}, {"name": "节点 2", "tps": None}])
+        with patch("Backend.infrastructure.llm.node_pool.monotonic", return_value=10) as clock:
+            pool.request({}, lambda _: (False, "", "a", 999, 100))
+            clock.return_value = 11
+            pool.request({}, lambda _: (False, "", "b", 999, 200))
+            clock.return_value = 12
+            pool.request({}, lambda _: (False, "", "c", 999, 50))
+            clock.return_value = 15
+            self.assertEqual(pool.speeds(), [{"name": "RTX 4070", "tps": 30}, {"name": "节点 2", "tps": 40}])
+
     def test_one_backoff_per_outage(self):
         import httpx
         from openai import APIConnectionError

@@ -286,6 +286,9 @@ def _translate_model(model, config, context):
             context.on_batch_complete(items, file_path, snapshot)
         if notify and context.on_progress:
             stage = "progress_callback"
+            pool = getattr(resolved, "_node_pool", None)
+            if pool is not None:
+                snapshot["node_speeds"] = pool.speeds()
             context.on_progress(snapshot)
 
     def make_chunks(count):

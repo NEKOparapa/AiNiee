@@ -78,6 +78,8 @@ class Node:
     limit: int
     weight: int
     adaptive: bool
+    name: str = ""
+    output_tokens: int = 0
     active: int = 0
     credit: int = 0
     latency: float = 0
@@ -97,7 +99,8 @@ class NodePool:
         self.paused = False
         self.interval = 60 / rpm
         self.next_start = 0
-        for row in platform.get("nodes", []):
+        self.first_start = None
+        for index, row in enumerate(platform.get("nodes", []), 1):
             if not row.get("enabled", True):
                 continue
             url = normalize(row["url"])
@@ -115,13 +118,22 @@ class NodePool:
             for name in ("temperature", "top_p"):
                 if row.get(name) is not None:
                     params[name] = row[name]
-            self.nodes.append(Node(params, limit or 1, weight, not limit))
+            name = row.get("name", "").strip() or f"节点 {index}"
+            self.nodes.append(Node(params, limit or 1, weight, not limit, name=name))
             if limits is None:
                 log(f"节点 {url} 并发：{limit or '自动（1 至 4）'}")
         if not self.nodes:
             raise ValueError("多节点模式至少需要一个已启用的节点")
         self.capacity = sum(4 if n.adaptive else n.limit for n in self.nodes)
         self.limits = {n.params["api_url"]: 0 if n.adaptive else n.limit for n in self.nodes}
+
+    def speeds(self):
+        # A shared wall clock measures each node's contribution even when
+        # multiple slots overlap. Never forward provider settings to the UI.
+        with self.lock:
+            elapsed = monotonic() - self.first_start if self.first_start is not None else 0
+            return [{"name": n.name, "tps": n.output_tokens / elapsed if elapsed > 0 and n.output_tokens else None}
+                    for n in self.nodes]
 
     def _choose(self, ready):
         if self.mode in ("round", "weighted"):
@@ -157,6 +169,8 @@ class NodePool:
                         self.lock.wait(.25)
                         continue
                     self.next_start = now + self.interval
+                    if self.first_start is None:
+                        self.first_start = now
                     node.active += 1
                     return node
                 if not self.paused and all(n.failures or n.invalid for n in self.nodes):
@@ -186,6 +200,8 @@ class NodePool:
             finally:
                 with self.lock:
                     node.active -= 1
+                    if success and isinstance(result[4], int) and result[4] > 0:
+                        node.output_tokens += result[4]
                     if invalid:
                         node.invalid = True
                     elif transient and node.retry_at <= started:

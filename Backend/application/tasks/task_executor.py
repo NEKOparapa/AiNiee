@@ -161,6 +161,7 @@ class TaskExecutor(ConfigMixin, LogMixin):
             if caller_context.on_progress:
                 caller_context.on_progress({
                     **cumulative_statistics(statistics),
+                    "project_id": self.cache_manager.project.project_id,
                     "elapsed_running": self.translation_clock_running,
                 })
 
@@ -176,6 +177,10 @@ class TaskExecutor(ConfigMixin, LogMixin):
             # The desktop's Start action confirms a fresh translation; Continue
             # retains completed rows and accumulates their statistics.
             self.config = resolve_translation_config({"retranslate": not continue_status})
+            if caller_context.on_progress:
+                pool = self.config._node_pool
+                caller_context.on_progress({"project_id": self.cache_manager.project.project_id,
+                                            "node_speeds": pool.speeds() if pool else [], "elapsed_running": False})
             previous_statistics = self.cache_manager.project.stats_data
             if continue_status and previous_statistics:
                 baseline = previous_statistics.to_dict()
