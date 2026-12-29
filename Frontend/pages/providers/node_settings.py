@@ -91,7 +91,8 @@ class NodeSettings(GroupCard):
     def __init__(self, page, platform):
         super().__init__("多节点模式", "仅使用已勾选的节点。更改在下次开始或继续翻译时生效。接口总并发和节点并发设为 0 时自动分配。")
         self.page = page
-        self.nodes = list(platform.get("nodes", []))
+        self.nodes = [dict(row, name=row.get("name", "").strip() or f"节点 {i}")
+                      for i, row in enumerate(platform.get("nodes", []), 1)]
         self.switch = SwitchButton()
         self.switch.setOnText("已开启")
         self.switch.setOffText("已关闭")

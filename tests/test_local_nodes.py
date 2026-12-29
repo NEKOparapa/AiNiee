@@ -78,6 +78,21 @@ class LocalNodes(unittest.TestCase):
         self.assertEqual(test_node(cfg.platforms["sakura"], 1, lambda url: url + "/v1"), "连接成功")
         self.assertEqual(self.servers[1].calls[0][0], "Bearer demo1")
 
+    def test_pool_ignores_single_endpoint_key_count(self):
+        cfg = self.config(api_key="one,two", rpm_limit=60)
+        self.assertEqual(cfg.rpm_limit, 60)
+        self.assertEqual(cfg._node_pool.interval, 1)
+        single = self.config(api_key="one,two", rpm_limit=60, multi_node=False, user_thread_counts=1)
+        self.assertEqual(single.rpm_limit, 120)
+
+    def test_without_cancellation_tries_each_unavailable_node_once(self):
+        for server in self.servers:
+            server.status = 503
+        params = self.config().get_active_platform_configuration()
+        result = LLMRequester().sent_request([{"role": "user", "content": "Hi"}], "Test", params)
+        self.assertTrue(result[0])
+        self.assertEqual([len(server.calls) for server in self.servers], [1, 1])
+
     def test_adaptive(self):
         self.nodes[1]["enabled"] = False
         self.nodes[0].update(top_p=.6, temperature=.2)

@@ -194,7 +194,8 @@ class NodePool:
                 status = getattr(exc, "status_code", None)
                 invalid = status in (401, 403, 404)
                 transient = isinstance(exc, APIConnectionError) or status in (408, 429, 502, 503, 504)
-                if not transient:
+                # Only cancellable jobs may wait indefinitely for recovery.
+                if not transient or not config.get("is_cancelled"):
                     excluded.add(node)
                 self.log(f"节点 {node.params['api_url']} 请求失败：{status or type(exc).__name__}")
             finally:

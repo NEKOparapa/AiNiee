@@ -355,8 +355,9 @@ class TaskConfig(ConfigMixin, LogMixin, Base):
         # 获取模型类型
         self.model = platform_data.get("model")
 
-        # 分割密钥字符串
-        api_key = platform_data.get("api_key")
+        # 节点独立认证，单地址模式的密钥数量不应放大节点池的总 RPM。
+        multi_node = self.target_platform.startswith(("sakura", "LocalLLM")) and platform_data.get("multi_node")
+        api_key = None if multi_node else platform_data.get("api_key")
         self.apikey_list = list(dict.fromkeys(
             key for key in re.sub(r"\s+", "", api_key or "").split(",") if key
         )) or ["no_key_required"]
@@ -387,7 +388,7 @@ class TaskConfig(ConfigMixin, LogMixin, Base):
         # 按实际选中的接口计算并发，旧全局值不再参与任务设置。
         self.user_thread_counts = validate_thread_count(platform_data.get("user_thread_counts", 0))
         self._node_pool = None
-        if self.target_platform.startswith(("sakura", "LocalLLM")) and platform_data.get("multi_node"):
+        if multi_node:
             from Backend.infrastructure.llm.node_pool import NodePool
             self._auto_concurrency = None
             self._node_pool = NodePool(platform_data, lambda url: self.process_api_url(
