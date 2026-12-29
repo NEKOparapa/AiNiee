@@ -1,4 +1,156 @@
 {
+  "LocalNodes": {
+    "多节点模式": {
+      "简中": "多节点模式",
+      "繁中": "多節點模式",
+      "English": "Multi-node mode"
+    },
+    "仅使用已勾选的节点。更改在下次开始或继续翻译时生效。接口总并发和节点并发设为 0 时自动分配。": {
+      "简中": "仅使用已勾选的节点。更改在下次开始或继续翻译时生效。接口总并发和节点并发设为 0 时自动分配。",
+      "繁中": "僅使用已勾選的節點。變更在下次開始或繼續翻譯時生效。介面總並行數和節點並行數設為 0 時自動分配。",
+      "English": "Only checked nodes are used. Changes apply when you start or resume translation. Set concurrency to 0 for automatic allocation, overall or per node."
+    },
+    "节点名称": {
+      "简中": "节点名称",
+      "繁中": "節點名稱",
+      "English": "Node name"
+    },
+    "节点 {}": {
+      "简中": "节点 {}",
+      "繁中": "節點 {}",
+      "English": "Node {}"
+    },
+    "本机": {
+      "简中": "本机",
+      "繁中": "本機",
+      "English": "Local"
+    },
+    "继承接口：{}": {
+      "简中": "继承接口：{}",
+      "繁中": "繼承介面：{}",
+      "English": "Default: {}"
+    },
+    "无密钥时留空": {
+      "简中": "无密钥时留空",
+      "繁中": "無金鑰時留空",
+      "English": "Leave blank if no key is required"
+    },
+    "并发（0 自动）": {
+      "简中": "并发（0 自动）",
+      "繁中": "並行數（0 自動）",
+      "English": "Concurrency (0 = auto)"
+    },
+    "权重": {
+      "简中": "权重",
+      "繁中": "權重",
+      "English": "Weight"
+    },
+    "继承接口": {
+      "简中": "继承接口",
+      "繁中": "繼承介面",
+      "English": "Use default"
+    },
+    "请填写名称及有效的 HTTP 或 HTTPS 地址": {
+      "简中": "请填写名称及有效的 HTTP 或 HTTPS 地址",
+      "繁中": "請填寫名稱及有效的 HTTP 或 HTTPS 位址",
+      "English": "Enter a name and a valid HTTP or HTTPS URL."
+    },
+    "API Key 不能包含空格或非 ASCII 字符": {
+      "简中": "API Key 不能包含空格或非 ASCII 字符",
+      "繁中": "API Key 不能包含空格或非 ASCII 字元",
+      "English": "Use only printable ASCII characters without spaces in the API key."
+    },
+    "该地址已添加": {
+      "简中": "该地址已添加",
+      "繁中": "此位址已新增",
+      "English": "This endpoint has already been added."
+    },
+    "已开启": {
+      "简中": "已开启",
+      "繁中": "已開啟",
+      "English": "On"
+    },
+    "已关闭": {
+      "简中": "已关闭",
+      "繁中": "已關閉",
+      "English": "Off"
+    },
+    "自动负载均衡": {
+      "简中": "自动负载均衡",
+      "繁中": "自動負載平衡",
+      "English": "Auto balance"
+    },
+    "顺序轮询": {
+      "简中": "顺序轮询",
+      "繁中": "循序輪詢",
+      "English": "Round robin"
+    },
+    "加权轮询": {
+      "简中": "加权轮询",
+      "繁中": "加權輪詢",
+      "English": "Weighted round robin"
+    },
+    "添加节点": {
+      "简中": "添加节点",
+      "繁中": "新增節點",
+      "English": "Add node"
+    },
+    "测试全部启用节点": {
+      "简中": "测试全部启用节点",
+      "繁中": "測試所有已啟用節點",
+      "English": "Test enabled nodes"
+    },
+    "请先添加并启用至少一个节点": {
+      "简中": "请先添加并启用至少一个节点",
+      "繁中": "請先新增並啟用至少一個節點",
+      "English": "Add and enable at least one node first."
+    },
+    "节点设置未保存，请检查节点配置和后端连接": {
+      "简中": "节点设置未保存，请检查节点配置和后端连接",
+      "繁中": "節點設定未儲存，請檢查節點設定和後端連線",
+      "English": "Could not save. Check the node settings and backend connection."
+    },
+    "删除节点": {
+      "简中": "删除节点",
+      "繁中": "刪除節點",
+      "English": "Delete node"
+    },
+    "编辑节点": {
+      "简中": "编辑节点",
+      "繁中": "編輯節點",
+      "English": "Edit node"
+    },
+    "继承模型": {
+      "简中": "继承模型",
+      "繁中": "繼承模型",
+      "English": "Default model"
+    },
+    "并发 {}   权重 {}": {
+      "简中": "并发 {}   权重 {}",
+      "繁中": "並行數 {}   權重 {}",
+      "English": "Slots: {}   Weight: {}"
+    },
+    "测试": {
+      "简中": "测试",
+      "繁中": "測試",
+      "English": "Test"
+    },
+    "测试中": {
+      "简中": "测试中",
+      "繁中": "測試中",
+      "English": "Testing"
+    },
+    "测试失败": {
+      "简中": "测试失败",
+      "繁中": "測試失敗",
+      "English": "Failed"
+    },
+    "连接成功": {
+      "简中": "连接成功",
+      "繁中": "連線成功",
+      "English": "Connected"
+    }
+  },
   "PART_1": {
     "暂无接口": {
       "简中": "暂无接口",

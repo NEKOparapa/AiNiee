@@ -207,6 +207,18 @@ def create_app(runtime=None, token=None):
                 raise
         return {"status": "stopping"}
 
+    @app.post("/api/local-nodes/{tag}/{index}/test", dependencies=[Depends(authorized)])
+    def local_node_test(tag: str, index: int):
+        from Backend.domain.config.task_config import TaskConfig
+        from Backend.infrastructure.llm.node_pool import test_node
+        if not tag.startswith(("sakura", "LocalLLM")):
+            raise HTTPException(400, "不支持的接口")
+        platform = runtime.load_config().get("platforms", {}).get(tag, {})
+        try:
+            return {"result": test_node(platform, index, lambda url: TaskConfig().process_api_url(url, tag, True))}
+        except ValueError:
+            raise HTTPException(400, "节点配置无效")
+
     @app.post("/api/models", dependencies=[Depends(authorized)])
     def models(body: ModelQuery):
         from Backend.infrastructure.llm.catalog import compatible_models, google_models

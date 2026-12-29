@@ -26,7 +26,9 @@ class LocalLLMRequester(LogMixin, Base):
             }
 
             # 按需添加参数
-            if temperature != 1:
+            if "top_p" in platform_config:
+                base_params["top_p"] = platform_config["top_p"]
+            if temperature != 1 or platform_config.get("_node_attempt"):
                 base_params.update({
                     "temperature": temperature,
                 })
@@ -49,6 +51,8 @@ class LocalLLMRequester(LogMixin, Base):
 
             # 从工厂获取客户端
             client = LLMClientFactory().get_openai_client_local(platform_config)
+            if platform_config.get("_node_attempt"):
+                client = client.with_options(max_retries=0)
 
             response = client.chat.completions.create(**base_params)
 
@@ -72,7 +76,13 @@ class LocalLLMRequester(LogMixin, Base):
         except Exception as e:
             if request_cancelled(platform_config):
                 return True, None, None, None, None
-            self.error(f"请求任务错误 ... {e}", e)
+            if platform_config.get("_node_attempt"):
+                from openai import APIError
+                if isinstance(e, APIError):
+                    raise
+                self.error(f"节点请求错误：{type(e).__name__}")
+            else:
+                self.error(f"请求任务错误 ... {e}", e)
             return True, None, None, None, None
 
         # 获取指令消耗

@@ -225,7 +225,7 @@ def normalize_project(project: CacheProject) -> CacheProject:
     return project
 
 
-def parse_model(data: dict | CacheProject | IntermediateModel) -> CacheProject:
+def parse_model(data: dict | CacheProject | IntermediateModel, *, progress=None) -> CacheProject:
     """Validate and copy a model; callers never mutate a desktop/global project."""
     if isinstance(data, CacheProject):
         payload = data.to_dict()
@@ -239,12 +239,22 @@ def parse_model(data: dict | CacheProject | IntermediateModel) -> CacheProject:
     if type(version) is not int or version != SCHEMA_VERSION:
         raise PipelineError("UNSUPPORTED_MODEL_VERSION", "不支持的中间模型版本", 422)
     try:
+        if progress:
+            progress.advance(1)
         validated = IntermediateModel.model_validate(payload)
         clean = validated.model_dump(exclude_unset=True)
+        if progress:
+            progress.advance(1)
+        del validated, payload
         project = CacheProject.from_dict(clean)
+        del clean
+        if progress:
+            progress.advance(1)
         normalize_project(project)
         # Validate identifiers introduced by normalization and all stored fields.
         IntermediateModel.model_validate(project.to_dict())
+        if progress:
+            progress.advance(1)
         return project
     except (ValidationError, ValueError, TypeError) as error:
         if isinstance(error, PipelineError):
@@ -258,7 +268,8 @@ def generate_previous_chunks(all_items: list[CacheItem], previous_item_count: in
     return all_items[max(0, start_idx - previous_item_count):min(start_idx, len(all_items))]
 
 
-def generate_item_chunks(project: CacheProject, limit_type: str, limit_count: int, previous_line_count: int):
+def generate_item_chunks(project: CacheProject, limit_type: str, limit_count: int, previous_line_count: int,
+                         *, progress=None):
     """Existing cache batching without constructing a subscribing CacheManager."""
     if limit_type not in ("line", "token") or limit_count <= 0:
         raise ValueError("分块类型或数量无效")
@@ -266,7 +277,7 @@ def generate_item_chunks(project: CacheProject, limit_type: str, limit_count: in
     for file in project.files.values():
         items = [item for item in file.items if item.translation_status == TranslationStatus.UNTRANSLATED]
         current_chunk, current_length, start_index = [], 0, 0
-        for index, item in enumerate(items):
+        for index, item in enumerate(progress.track(items) if progress else items):
             item_length = item.get_token_count(item.source_text) if limit_type == "token" else 1
             if not current_chunk:
                 start_index = index

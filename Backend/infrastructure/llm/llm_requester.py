@@ -8,10 +8,22 @@ from Backend.infrastructure.llm.openai_requester import OpenaiRequester
 # 接口请求器
 class LLMRequester():
     def __init__(self) -> None:
-        pass
+        self.response_model = None
 
     # 分发请求
     def sent_request(self, messages: list[dict], system_prompt: str, platform_config: dict) -> tuple[bool, str, str, int, int]:
+        self.response_model = None
+        if "_node_pool" in platform_config:
+            config = dict(platform_config)
+            pool = config.pop("_node_pool")
+
+            def dispatch(params):
+                result = self._dispatch_request(list(messages), system_prompt, params)
+                if not result[0]:
+                    self.response_model = params["model_name"]
+                return result
+
+            return pool.request(config, dispatch)
         controller = platform_config.get("_auto_concurrency")
         if controller is None:
             return self._dispatch_request(messages, system_prompt, platform_config)

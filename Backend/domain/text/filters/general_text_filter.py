@@ -1,11 +1,13 @@
 from Backend.domain.models.cache_item import TranslationStatus
 from Backend.domain.models.cache_project import CacheProject
+from Backend.domain.text.filters.progress import StageProgress
 
 
 class GeneralTextFilter:
     # 忽视空值内容和将整数型，浮点型数字变换为字符型数字函数，且改变翻译状态为7,因为T++读取到整数型数字时，会报错，明明是自己导出来的...
-    def filter_text(self, event_data: CacheProject):
-        for entry in event_data.items_iter():
+    def filter_text(self, event_data: CacheProject, is_cancelled=None):
+        progress = StageProgress("常规过滤", event_data.count_items(), is_cancelled)
+        for entry in progress.track(event_data.items_iter()):
 
             source_text = entry.source_text
 

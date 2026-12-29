@@ -164,7 +164,7 @@ class LLMClientFactory:
         if not api_key:
             api_key = "none_api_key"
         api_url = config.get("api_url")
-        key = ("openai_local", api_url, api_key, self._headers_cache_key(config))
+        key = ("openai_local", api_url, api_key, self._headers_cache_key(config), config.get("_node_attempt"))
         return self._get_cached_client(key, lambda: self._create_openai_client(config, api_key, use_curl_cffi=False))
 
     def get_openai_client_sakura(self, config: Dict[str, Any]) -> OpenAI:
@@ -173,7 +173,7 @@ class LLMClientFactory:
         if not api_key:
             api_key = "none_api_key"
         api_url = config.get("api_url")
-        key = ("openai_sakura", api_url, api_key, self._headers_cache_key(config))
+        key = ("openai_sakura", api_url, api_key, self._headers_cache_key(config), config.get("_node_attempt"))
         return self._get_cached_client(key, lambda: self._create_openai_client(config, api_key, use_curl_cffi=False))
 
     def get_anthropic_client(self, config: Dict[str, Any]) -> anthropic.Anthropic:
@@ -257,7 +257,7 @@ class LLMClientFactory:
                 base_url=config.get("api_url"),
                 api_key=api_key,
                 default_headers=headers or None,
-                http_client=create_httpx_client()
+                http_client=create_httpx_client(trust_env=False) if config.get("_node_attempt") else create_httpx_client()
             )
 
     def _create_anthropic_client(self, config):

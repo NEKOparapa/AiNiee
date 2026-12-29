@@ -170,7 +170,9 @@ class TranslatorTask(LogMixin, Base):
         )
 
         # 如果请求结果标记为 skip，即有运行错误发生，则直接返回错误信息，停止后续任务
-        if skip == True:
+        if skip:
+            if self.context is not None and self.context.is_cancelled():
+                return {"check_result": False, "row_count": 0, "cancelled": True, "error": "操作已取消"}
             return {
                 "check_result": False,
                 "row_count": 0,
@@ -241,7 +243,7 @@ class TranslatorTask(LogMixin, Base):
         for key, response in accepted.items():
             item = self.items[int(key)]
             with item.atomic_scope():
-                item.model = self.config.model
+                item.model = requester.response_model or self.config.model
                 item.translated_text = response
                 item.translation_status = TranslationStatus.TRANSLATED
 

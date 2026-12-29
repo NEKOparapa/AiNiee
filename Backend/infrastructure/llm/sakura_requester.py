@@ -28,11 +28,13 @@ class SakuraRequester(LogMixin, Base):
 
             # 从工厂获取客户端
             client = LLMClientFactory().get_openai_client_sakura(platform_config)
+            if platform_config.get("_node_attempt"):
+                client = client.with_options(max_retries=0)
 
             response = client.chat.completions.create(
                 model=model_name,
                 messages=messages,
-                top_p=0.3,
+                top_p=platform_config.get("top_p", 0.3),
                 temperature=temperature,
                 timeout=request_timeout,
                 max_tokens=512,
@@ -48,7 +50,13 @@ class SakuraRequester(LogMixin, Base):
         except Exception as e:
             if request_cancelled(platform_config):
                 return True, None, None, None, None
-            self.error(f"请求任务错误 ... {e}", e)
+            if platform_config.get("_node_attempt"):
+                from openai import APIError
+                if isinstance(e, APIError):
+                    raise
+                self.error(f"节点请求错误：{type(e).__name__}")
+            else:
+                self.error(f"请求任务错误 ... {e}", e)
             return True, None, None, None, None
 
         # 获取指令消耗
