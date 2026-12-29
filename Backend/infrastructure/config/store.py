@@ -80,6 +80,23 @@ class ConfigStore:
             raise ValueError("配置字段 mcp_enable 必须是布尔值")
 
     @staticmethod
+    def _validate_local_nodes(config, previous=None):
+        for tag, platform in config.get("platforms", {}).items():
+            if not tag.startswith(("sakura", "LocalLLM")):
+                continue
+            # Startup merges defaults through save_config. Leave unedited legacy
+            # rows accessible for repair, but always validate imported profiles.
+            fields = ("nodes", "multi_node", "node_mode")
+            before = previous.get(tag) if isinstance(previous, dict) else None
+            if not any(key in platform for key in fields):
+                continue
+            if isinstance(before, dict) and all(before.get(key, ...) == platform.get(key, ...) for key in fields):
+                continue
+            from Backend.domain.config.task_config import TaskConfig
+            from Backend.infrastructure.llm.node_pool import validate_nodes
+            validate_nodes(platform, lambda url: TaskConfig.process_api_url(url, tag, True))
+
+    @staticmethod
     def _validate_profile(profile):
         if not isinstance(profile, dict):
             raise ValueError("配置文件的根节点必须是 JSON 对象")
@@ -92,10 +109,7 @@ class ConfigStore:
         if any(not isinstance(value, dict) for value in profile.get("platforms", {}).values()):
             raise ValueError("接口配置必须是 JSON 对象")
         normalize_platform_concurrency(profile)
-        for tag, platform in profile.get("platforms", {}).items():
-            if tag.startswith(("sakura", "LocalLLM")) and "nodes" in platform:
-                from Backend.infrastructure.llm.node_pool import validate_nodes
-                validate_nodes(platform)
+        ConfigStore._validate_local_nodes(profile)
         if "active_transcription_platform" in profile and not isinstance(profile["active_transcription_platform"], str):
             raise ValueError("配置字段 active_transcription_platform 必须是字符串")
         for identifier, platform in profile.get("transcription_platforms", {}).items():
@@ -250,6 +264,7 @@ class ConfigStore:
                 old.pop(key, None)
             new = {key: value for key, value in new.items() if key not in self.RETIRED_SETTINGS}
             unchanged = old == new
+            previous_platforms = old.get("platforms")
 
             table_keys = {
                 f"{kind}_{suffix}"
@@ -268,6 +283,7 @@ class ConfigStore:
             media_changed = migrate_media_task_settings(old)
             timeout_changed = normalize_request_timeouts(old)
             concurrency_changed = normalize_platform_concurrency(old)
+            self._validate_local_nodes(old, previous_platforms)
             validate_media_task_settings(old)
             prompt_changed = TranslationPromptConfigHelper.normalize_config(old)
             project_type_changed = migrate_retired_project_type(old)

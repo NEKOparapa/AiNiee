@@ -2,11 +2,16 @@ import json
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import threading
 import time
 import unittest
+from unittest.mock import patch
 
+from Backend.application.execution_context import ExecutionContext
+from Backend.application.translation_service import translate_model
 from Backend.domain.config.task_config import TaskConfig
+from Backend.infrastructure.config.store import ConfigStore
 from Backend.infrastructure.llm.llm_requester import LLMRequester
 
 
@@ -40,7 +45,7 @@ class Handler(BaseHTTPRequestHandler):
         if server.status != 200:
             self.send(server.status, {"error": {"message": "offline"}})
             return
-        self.send(200, {"choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}}]})
+        self.send(200, {"choices": [{"index": 0, "message": {"role": "assistant", "content": "1.译文"}}]})
 
 
 class LocalNodes(unittest.TestCase):
@@ -75,6 +80,7 @@ class LocalNodes(unittest.TestCase):
     def test_node_probe(self):
         from Backend.infrastructure.llm.node_pool import test_node
         cfg = self.config()
+        cfg.platforms["sakura"]["nodes"].append({"enabled": False, "url": "bad"})
         self.assertEqual(test_node(cfg.platforms["sakura"], 1, lambda url: url + "/v1"), "连接成功")
         self.assertEqual(self.servers[1].calls[0][0], "Bearer demo1")
 
@@ -111,6 +117,41 @@ class LocalNodes(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.config(nodes=[{**self.nodes[0], **bad}], model="")
 
+    def isolated_config_path(self):
+        path = Path(self.enterContext(TemporaryDirectory())) / "config.json"
+        self.enterContext(patch("Backend.infrastructure.config.store.migrate_config_if_needed"))
+        self.enterContext(patch("Backend.infrastructure.config.store.config_path", return_value=path))
+        self.enterContext(patch.object(ConfigStore, "CONFIG_PATH", None))
+        return path
+
+    def test_save_and_import_reject_invalid_or_equivalent_urls_before_writing(self):
+        store = ConfigStore()
+        path = self.isolated_config_path()
+        backup = path.with_name("backup.json")
+        valid = {"url": "http://LOCALHOST:80/v1/chat/completions"}
+        store.save_config({"platforms": {"sakura": {"nodes": [valid]}}})
+        before = path.read_bytes()
+        for url in ("http://localhost/", "http://localhost/v1", r"http://host/\v1",
+                    "http://host/\x00", "http://host:99999", "http://user@host"):
+            nodes = [valid, {"url": url, "enabled": False}]
+            profile = {"platforms": {"LocalLLM_2": {"nodes": nodes}}}
+            with self.subTest(url=url):
+                with self.assertRaises(ValueError):
+                    store.save_config(profile)
+                backup.write_text(json.dumps(profile), encoding="utf8")
+                with self.assertRaises(ValueError):
+                    store.import_config(backup)
+                self.assertEqual(path.read_bytes(), before)
+
+    def test_legacy_bad_endpoint_can_be_repaired_after_startup(self):
+        path = self.isolated_config_path()
+        path.write_text(json.dumps({"platforms": {"sakura": {"nodes": [{"url": "bad"}]}}}), encoding="utf8")
+        store = ConfigStore()
+        cfg = store.initialize_config()
+        cfg["platforms"]["sakura"]["nodes"] = self.nodes
+        store.save_config(cfg)
+        self.assertEqual(store.load_config()["platforms"]["sakura"]["nodes"], self.nodes)
+
     def test_bad_key_isolation(self):
         self.servers[0].status = 401
         cfg = self.config()
@@ -119,7 +160,6 @@ class LocalNodes(unittest.TestCase):
         self.assertEqual([len(s.calls) for s in self.servers], [1, 3])
 
     def test_node_output_speed_uses_one_clock(self):
-        from unittest.mock import patch
         self.nodes[0]["name"] = "RTX 4070"
         pool = self.config(node_mode="round")._node_pool
         self.assertEqual(pool.speeds(), [{"name": "RTX 4070", "tps": None}, {"name": "节点 2", "tps": None}])
@@ -207,9 +247,44 @@ class LocalNodes(unittest.TestCase):
         self.assertFalse(self.call(self.config())[0])
         self.assertEqual(len(self.servers[1].calls[0][1]["messages"]), 2)
 
+    def translate_one(self, cfg, context):
+        cfg.source_language, cfg.target_language = "japanese", "chinese_simplified"
+        cfg.code_filter_switch = cfg.language_filter_switch = False
+        cfg.round_limit = 1
+        model = {"files": {"sample.txt": {"items": [{"source_text": "こんにちは"}]}}}
+        with patch("Backend.application.translation_service.resolve_translation_config", return_value=cfg):
+            return translate_model(model, context=context)
+
+    def test_failed_over_translation_records_successful_model(self):
+        self.servers[0].status = 503
+        cfg = self.config(node_mode="round", model="default")
+        result = self.translate_one(cfg, ExecutionContext())
+        self.assertEqual(result["status"], "success", result["report"])
+        self.assertEqual(next(result["model"].items_iter()).model, "q1")
+        self.assertEqual(cfg.model, "default")
+        self.assertEqual([len(server.calls) for server in self.servers], [1, 1])
+
+    def test_stop_during_reconnect_does_not_charge_waiting_batch(self):
+        for server in self.servers:
+            server.status = 503
+        cfg = self.config()
+        context = ExecutionContext()
+        waiting = threading.Event()
+        cfg._node_pool.log = lambda _: waiting.set() if cfg._node_pool.paused else None
+        with ThreadPoolExecutor(1) as executor:
+            future = executor.submit(self.translate_one, cfg, context)
+            try:
+                self.assertTrue(waiting.wait(5))
+            finally:
+                context.cancel()
+            result = future.result(timeout=5)
+        self.assertEqual(result["status"], "cancelled")
+        self.assertEqual(result["report"]["usage"], {"requests": 0, "prompt_tokens": 0, "completion_tokens": 0})
+        self.assertEqual(result["report"]["statistics"]["error_requests"], 0)
+
     def test_recovery_and_cancel(self):
         for s in self.servers:
-            s.status = 503
+            s.status = 500
         cfg = self.config()
         with ThreadPoolExecutor(1) as executor:
             try:

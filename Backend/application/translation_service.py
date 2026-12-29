@@ -170,13 +170,22 @@ def translate_model(model, config=None, context=None) -> dict:
     caller owns admission control; this function never touches Runtime's cache.
     """
     context = context or ExecutionContext()
+    original = model if isinstance(model, CacheProject) else None
     try:
-        return _translate_model(model, config, context)
+        # A transport payload must finish validation once to return a valid
+        # unchanged model on cancellation. Desktop callers already own one.
+        progress = StageProgress("项目校验", 4, context.is_cancelled if original is not None else None)
+        project = parse_model(model, progress=progress)
+        if original is None:
+            original = project
+            if context.is_cancelled():
+                raise PreparationCancelled
+            project = copy.deepcopy(original)
+        return _translate_model(project, config, context)
     except PreparationCancelled:
         # The prepared copy has never been published. In particular, cancelling
         # a fresh translation must not erase translations from the previous run.
-        original = model if isinstance(model, CacheProject) else parse_model(model)
-        total = original.count_items()
+        total = sum(len(file.items) for file in original.files.values() if not file.transcription_pending)
         return {"status": "cancelled", "model": original, "report": {
             "cancelled": True, "total": total, "skipped": total, "failed": 0, "succeeded": 0,
             "failed_items": [], "succeeded_item_ids": [], "operation_errors": [],
@@ -185,8 +194,7 @@ def translate_model(model, config=None, context=None) -> dict:
         }}
 
 
-def _translate_model(model, config, context):
-    project = parse_model(model, progress=StageProgress("项目校验", 4, context.is_cancelled))
+def _translate_model(project, config, context):
     if project.project_type == "Image" or any(file.media_type == "image" for file in project.files.values()):
         raise PipelineError("IMAGE_GENERATION_REQUIRED", "图片翻译仅支持单步生图接口", 422)
     # Filter before clearing old translations or batching. Checkpoint callbacks

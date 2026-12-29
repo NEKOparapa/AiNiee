@@ -10,21 +10,29 @@ from openai import APIConnectionError, APIError
 from Backend.infrastructure.llm.auto_concurrency import MAX_AUTO_CONCURRENCY
 
 
-def validate_nodes(platform):
+def validate_nodes(platform, normalize):
     rows = platform.get("nodes", [])
     if (not isinstance(rows, list) or platform.get("node_mode", "auto") not in ("auto", "round", "weighted")
             or type(platform.get("multi_node", False)) is not bool):
         raise ValueError("多节点配置格式错误")
+    seen = set()
     for row in rows:
         if (not isinstance(row, dict) or type(row.get("enabled", True)) is not bool
                 or any(not isinstance(row.get(k, ""), str) for k in ("url", "name", "model", "api_key"))):
             raise ValueError("节点配置格式错误")
         url = row.get("url", "")
-        parts = urlsplit(url)
-        if (parts.scheme not in ("http", "https") or not parts.hostname or parts.username is not None
-                or parts.query or parts.fragment or parts.port == 0 or "\\" in url
-                or any(c.isspace() or not c.isprintable() for c in url)):
-            raise ValueError("节点地址无效")
+        try:
+            parts = urlsplit(url)
+            if (parts.scheme not in ("http", "https") or not parts.hostname or parts.username is not None
+                    or "?" in url or "#" in url or parts.port == 0 or "\\" in url
+                    or any(c.isspace() or not c.isprintable() for c in url)):
+                raise ValueError
+            endpoint = httpx.URL(normalize(url))
+        except (ValueError, httpx.InvalidURL):
+            raise ValueError("节点地址无效") from None
+        if endpoint in seen:
+            raise ValueError("多节点地址重复")
+        seen.add(endpoint)
         if any(not 33 <= ord(c) <= 126 for c in row.get("api_key", "")):
             raise ValueError("节点密钥格式无效")
         for name, default, maximum in (("limit", 0, 1024), ("weight", 1, 100)):
@@ -38,11 +46,12 @@ def validate_nodes(platform):
 
 
 def test_node(platform, index, normalize):
-    validate_nodes(platform)
     rows = platform.get("nodes", [])
-    if not 0 <= index < len(rows):
+    if not isinstance(rows, list) or not 0 <= index < len(rows):
         raise ValueError("节点不存在")
     row = rows[index]
+    # An invalid legacy entry should not block testing a different endpoint.
+    validate_nodes({"nodes": [row]}, normalize)
     model = row.get("model") or platform.get("model")
     if not model:
         raise ValueError("未设置模型")
@@ -91,7 +100,7 @@ class Node:
 
 class NodePool:
     def __init__(self, platform, normalize, log, rpm, limits=None):
-        validate_nodes(platform)
+        validate_nodes(platform, normalize)
         self.nodes = []
         self.mode = platform.get("node_mode", "auto")
         self.log = log
@@ -104,8 +113,6 @@ class NodePool:
             if not row.get("enabled", True):
                 continue
             url = normalize(row["url"])
-            if any(httpx.URL(n.params["api_url"]) == httpx.URL(url) for n in self.nodes):
-                raise ValueError("多节点地址重复")
             key = row.get("api_key", "")
             model = row.get("model") or platform.get("model")
             if not isinstance(model, str) or not model.strip():
@@ -174,8 +181,8 @@ class NodePool:
                     node.active += 1
                     return node
                 if not self.paused and all(n.failures or n.invalid for n in self.nodes):
-                    self.log("所有节点暂不可用，保留进度并等待重连，可停止任务。")
                     self.paused = True
+                    self.log("所有节点暂不可用，保留进度并等待重连，可停止任务。")
                 self.lock.wait(min(.25, self.next_start - now) if ready else .25)
 
     def request(self, config, dispatch):
@@ -193,7 +200,7 @@ class NodePool:
             except APIError as exc:
                 status = getattr(exc, "status_code", None)
                 invalid = status in (401, 403, 404)
-                transient = isinstance(exc, APIConnectionError) or status in (408, 429, 502, 503, 504)
+                transient = isinstance(exc, APIConnectionError) or status in (408, 429, 500, 502, 503, 504)
                 # Only cancellable jobs may wait indefinitely for recovery.
                 if not transient or not config.get("is_cancelled"):
                     excluded.add(node)

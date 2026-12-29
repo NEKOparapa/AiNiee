@@ -9,6 +9,7 @@ from Backend.application.translation_service import translate_model
 from Backend.domain.models.cache_file import CacheFile
 from Backend.domain.models.cache_item import CacheItem, TranslationStatus
 from Backend.domain.models.cache_project import CacheProject, ProjectType
+from Backend.domain.models.intermediate import parse_model
 from Backend.domain.text.filters.code_text_filter import CodeTextFilter, ContentTypeLabel
 from Backend.domain.text.filters.progress import StageProgress
 from Backend.infrastructure.files.readers.reader_util import remove_html_tags
@@ -29,6 +30,27 @@ def settings():
 
 
 class TranslationPreparation(unittest.TestCase):
+    def test_cancelled_preparation_counts_only_ready_files_and_parses_once(self):
+        project = project_with(["日本語です"])
+        project.files["sample.json"].items[0].translated_text = "旧译文"
+        project.add_file(CacheFile(storage_path="old.wav", media_type="audio",
+                                   extra={"transcription_checkpoint": {}},
+                                   items=[CacheItem(text_index=1, source_text="old")]))
+        for model in (project, project.to_dict()):
+            context = ExecutionContext()
+            with self.subTest(input_type=type(model)), \
+                    patch("Backend.application.translation_service.parse_model", wraps=parse_model) as parse, \
+                    patch("Backend.application.translation_service.resolve_translation_config", return_value=settings()), \
+                    patch("Backend.application.translation_service.TextFilter.filter_project",
+                          side_effect=lambda *_: context.cancel()):
+                result = translate_model(model, context=context)
+                parse.assert_called_once()
+                self.assertEqual(result["status"], "cancelled")
+                self.assertEqual(result["report"]["total"], 1)
+                self.assertEqual(result["report"]["skipped"], 1)
+                self.assertEqual(next(result["model"].items_iter()).translated_text, "旧译文")
+                self.assertTrue(result["model"].files["old.wav"].transcription_pending)
+
     def test_code_filter_matches_independent_inference(self):
         texts = ["物語の続きは明日です。", "魔法", "const f = () => 42;", "123", "a,b,c\n1,2,3"] * 30
         project = project_with(texts)

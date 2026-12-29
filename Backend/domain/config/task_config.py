@@ -279,7 +279,8 @@ class TaskConfig(ConfigMixin, LogMixin, Base):
         return instance
 
     # API_URL 自动处理方法
-    def process_api_url(self, raw_url: str, target_platform: str, auto_complete: bool, api_format: str = "") -> str:
+    @staticmethod
+    def process_api_url(raw_url: str, target_platform: str, auto_complete: bool, api_format: str = "") -> str:
         if not raw_url:
             return ""
 
