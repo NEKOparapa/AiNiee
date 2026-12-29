@@ -13,10 +13,11 @@ from Backend.domain.config.platform_concurrency import validate_thread_count
 from Backend.domain.config.tables import TableConfigHelper
 from Backend.domain.languages import get_source_language_for_file, map_language_name_to_code
 from Backend.domain.models.cache_item import TranslationStatus
-from Backend.domain.models.cache_project import CacheProjectStatistics
+from Backend.domain.models.cache_project import CacheProject, CacheProjectStatistics
 from Backend.domain.models.intermediate import generate_item_chunks, parse_model
 from Backend.domain.prompts.glossary_helper import GlossaryHelper
 from Backend.domain.text.filters.text_filter import TextFilter
+from Backend.domain.text.filters.progress import PreparationCancelled, StageProgress, logger
 from Backend.infrastructure.llm.request_limiter import RequestLimiter
 
 
@@ -168,7 +169,24 @@ def translate_model(model, config=None, context=None) -> dict:
     Callbacks run on the coordinating thread, after a batch has finished. The
     caller owns admission control; this function never touches Runtime's cache.
     """
-    project = parse_model(model)
+    context = context or ExecutionContext()
+    try:
+        return _translate_model(model, config, context)
+    except PreparationCancelled:
+        # The prepared copy has never been published. In particular, cancelling
+        # a fresh translation must not erase translations from the previous run.
+        original = model if isinstance(model, CacheProject) else parse_model(model)
+        total = original.count_items()
+        return {"status": "cancelled", "model": original, "report": {
+            "cancelled": True, "total": total, "skipped": total, "failed": 0, "succeeded": 0,
+            "failed_items": [], "succeeded_item_ids": [], "operation_errors": [],
+            "usage": {"requests": 0, "prompt_tokens": 0, "completion_tokens": 0},
+            "statistics": (original.stats_data or CacheProjectStatistics()).to_dict(),
+        }}
+
+
+def _translate_model(model, config, context):
+    project = parse_model(model, progress=StageProgress("项目校验", 4, context.is_cancelled))
     if project.project_type == "Image" or any(file.media_type == "image" for file in project.files.values()):
         raise PipelineError("IMAGE_GENERATION_REQUIRED", "图片翻译仅支持单步生图接口", 422)
     # Filter before clearing old translations or batching. Checkpoint callbacks
@@ -181,7 +199,6 @@ def translate_model(model, config=None, context=None) -> dict:
         if not active.files:
             raise PipelineError("ASR_INCOMPLETE", "转录尚未完成，已暂停翻译，请先继续转录", 409)
     resolved = resolve_translation_config(config)
-    context = context or ExecutionContext()
     previous_target = (project.translation_context or {}).get("target_language")
     retranslate = bool(getattr(resolved, "retranslate", False))
     if previous_target and previous_target != resolved.target_language and not retranslate:
@@ -211,7 +228,7 @@ def translate_model(model, config=None, context=None) -> dict:
     resolved.load_project_table_data(SimpleNamespace(get_analysis_data=lambda: analysis_data))
     preserved = {item.item_id: item.translation_status for item in all_items
                  if item.translation_status in valid_statuses and item.translated_text}
-    TextFilter().filter_project(resolved, active)
+    TextFilter().filter_project(resolved, active, context.is_cancelled)
     for item in all_items:
         if item.item_id in preserved:
             item.translation_status = preserved[item.item_id]
@@ -221,6 +238,8 @@ def translate_model(model, config=None, context=None) -> dict:
         item.model = ""
 
     statistics = CacheProjectStatistics(total_line=len(candidates) + len(preserved), line=len(preserved))
+    logger.info("[预处理] 共 %d 条，保留译文 %d 条，待翻译 %d 条",
+                len(all_items), len(preserved), len(candidates))
     project.stats_data = statistics
     limiter = RequestLimiter()
     limiter.set_limit(resolved.rpm_limit)
@@ -269,6 +288,18 @@ def translate_model(model, config=None, context=None) -> dict:
             stage = "progress_callback"
             context.on_progress(snapshot)
 
+    def make_chunks(count):
+        progress = StageProgress("翻译分批", count, context.is_cancelled)
+        return generate_item_chunks(
+            active, "token" if resolved.tokens_limit_switch else "line",
+            resolved.tokens_limit if resolved.tokens_limit_switch else resolved.lines_limit,
+            resolved.pre_line_counts, progress=progress,
+        )
+
+    if candidates and resolved.round_limit:
+        chunks, previous, file_paths = make_chunks(len(candidates))
+    if context.is_cancelled():
+        raise PreparationCancelled
     try:
         if context.on_model_prepared:
             context.on_model_prepared(project)
@@ -278,40 +309,47 @@ def translate_model(model, config=None, context=None) -> dict:
         for round_index in range(resolved.round_limit):
             if context.is_cancelled():
                 break
-            if not any(item.translation_status == TranslationStatus.UNTRANSLATED for item in candidates):
+            if not candidates:
                 break
             if round_index:
+                count = sum(item.translation_status == TranslationStatus.UNTRANSLATED for item in candidates)
+                if not count:
+                    break
                 resolved.lines_limit = max(1, resolved.lines_limit // 2)
                 resolved.tokens_limit = max(1, resolved.tokens_limit // 2)
-            stage = "batching"
-            chunks, previous, file_paths = generate_item_chunks(
-                active, "token" if resolved.tokens_limit_switch else "line",
-                resolved.tokens_limit if resolved.tokens_limit_switch else resolved.lines_limit,
-                resolved.pre_line_counts,
-            )
-            tasks = []
-            stage = "batch_preparation"
-            for items, earlier, file_path in zip(chunks, previous, file_paths):
-                if context.is_cancelled():
+                stage = "batching"
+                try:
+                    chunks, previous, file_paths = make_chunks(count)
+                except PreparationCancelled:
                     break
-                source_language = get_source_language_for_file(
-                    resolved.source_language, resolved.target_language, project.get_file(file_path).language_stats,
-                )
-                task = TranslatorTask(resolved, limiter, source_language, context=context)
-                task.set_items(items)
-                task.set_previous_items(earlier)
-                task.prepare(resolved.target_platform)
-                tasks.append((task, items, file_path))
-            GlossaryHelper.clear_cache()
-            stage = "batch_execution"
-            executor = ThreadPoolExecutor(max_workers=max(1, min(resolved.worker_thread_counts, len(tasks))), thread_name_prefix="translator")
+            workers = max(1, min(resolved.worker_thread_counts, len(chunks)))
+            executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="translator")
             pending = {}
+            next_batch = 0
             try:
-                for task, items, file_path in tasks:
-                    if context.is_cancelled():
+                # Build prompts on the coordinating thread, just ahead of the
+                # workers. Large projects need not materialize every prompt first.
+                while pending or next_batch < len(chunks):
+                    while (len(pending) < workers and next_batch < len(chunks)
+                           and not context.is_cancelled()):
+                        stage = "batch_preparation"
+                        items, earlier, file_path = chunks[next_batch], previous[next_batch], file_paths[next_batch]
+                        source_language = get_source_language_for_file(
+                            resolved.source_language, resolved.target_language, project.get_file(file_path).language_stats,
+                        )
+                        task = TranslatorTask(resolved, limiter, source_language, context=context)
+                        task.set_items(items)
+                        task.set_previous_items(earlier)
+                        task.prepare(resolved.target_platform)
+                        if context.is_cancelled():
+                            break
+                        stage = "batch_execution"
+                        if not next_batch:
+                            logger.info("[正式翻译] 第 %d 轮，共 %d 批，开始提交请求", round_index + 1, len(chunks))
+                        pending[executor.submit(task.start)] = (items, file_path)
+                        next_batch += 1
+                    if not pending:
                         break
-                    pending[executor.submit(task.start)] = (items, file_path)
-                while pending:
                     if context.is_cancelled():
                         for future in pending:
                             future.cancel()
@@ -329,8 +367,11 @@ def translate_model(model, config=None, context=None) -> dict:
                     future.cancel()
             finally:
                 executor.shutdown(wait=True, cancel_futures=context.is_cancelled())
+                GlossaryHelper.clear_cache()
                 for future, (items, file_path) in pending.items():
                     consume_result(future, items, file_path, notify=False)
+    except PreparationCancelled:
+        raise
     except Exception as error:
         abort_operation(error)
 

@@ -697,6 +697,13 @@ def install() -> Optional[Path]:
     if not isinstance(sys.stderr, _BroadcastStream):
         sys.stderr = _BroadcastStream(sys.stderr, "AiNiee.stderr", logging.WARNING)
 
+    if os.name == "nt":
+        # Rich's legacy Windows renderer flushes after every styled fragment.
+        # The desktop captures those flushes as separate log records.
+        import rich
+        if not sys.stdout.isatty() or rich.get_console().legacy_windows:
+            rich.reconfigure(legacy_windows=False, force_terminal=False, width=120)
+
     # warnings.warn 走 py.warnings logger 而非 stderr，分类更清楚也便于按级别过滤
     logging.captureWarnings(True)
 

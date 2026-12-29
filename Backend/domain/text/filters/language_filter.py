@@ -1,6 +1,4 @@
-from tqdm import tqdm
-from rich import print
-
+from Backend.domain.text.filters.progress import StageProgress, logger
 from Backend.domain.models.cache_project import CacheProject
 from Backend.domain import languages as TranslatorUtil
 from Backend.domain.models.cache_item import TranslationStatus
@@ -77,40 +75,39 @@ class LanguageFilter:
     CYRILLIC_OTHER = ("\u0500", "\u050F")  # 其他字符区块（包括斯拉夫语系其他语言的字符，甚至一些特殊符号）
 
     # 文本后处理事件
-    def filter_text(self, config: TaskConfig, data: CacheProject) -> None:
-        print("")
-        print("[LanguageFilter] 开始执行预处理 ...")
+    def filter_text(self, config: TaskConfig, data: CacheProject, is_cancelled=None) -> None:
+        progress = StageProgress("语言过滤", data.count_items(), is_cancelled)
 
         target = []  # 存储需要排除的条目
 
         # 自动检测语言模式
         if config.source_language == "auto":
-            print("[LanguageFilter] 使用自动检测语言模式...")
+            logger.info("[LanguageFilter] 使用自动检测语言模式")
 
             # 计算项目中出现次数最多的语言
             most_common_language = TranslatorUtil.get_most_common_language(data)
             # 获取可读更强的名称
             en_source_lang, source_language, _, _ = TranslatorUtil.get_language_display_names(most_common_language, 'chinese_simplified')
-            print(f"[LanguageFilter] 项目主要使用语言: {most_common_language} - {en_source_lang}/{source_language}")
+            logger.info(f"[LanguageFilter] 项目主要使用语言: {most_common_language} - {en_source_lang}/{source_language}")
 
             # 处理每个文件中的条目
             for path, file in data.files.items():
                 # 获取语言信息
                 language_stats = file.language_stats
                 # 原文片段列表
-                file_items = file.items
+                file_items = progress.track(file.items)
 
                 # 确定使用的语言
                 if not language_stats:
-                    print(
-                        f"[[red]WARNING[/]] [LanguageFilter] 文件 {path} 没有检测到语言信息，使用项目主要语言 {most_common_language}"
+                    logger.warning(
+                        f"[LanguageFilter] 文件 {path} 没有检测到语言信息，使用项目主要语言 {most_common_language}"
                     )
                     first_language = most_common_language
                 else:
                     first_language = language_stats[0][0]
                     if first_language != 'un':
-                        print(
-                            f"[[green]INFO[/]] [LanguageFilter] 文件 {path} 主要语言为 {first_language}"
+                        logger.info(
+                            f"[LanguageFilter] 文件 {path} 主要语言为 {first_language}"
                         )
 
                 # 根据不同情况分别处理
@@ -123,23 +120,13 @@ class LanguageFilter:
 
         # 指定原文语言模式
         else:
-            print("[LanguageFilter] 使用指定语言模式...")
-            print(f"[LanguageFilter] 项目主要使用语言: {config.source_language}")
-            for path, file in data.files.items():
-                # 原文片段列表
-                file_items = file.items
+            logger.info("[LanguageFilter] 指定原文语言：%s", config.source_language)
+            for file in data.files.values():
+                target.extend(self._filter_normal_language(file, progress.track(file.items), config.source_language))
 
-                # 原有的非自动检测模式，优化为使用统一的函数
-                #target.extend(self._filter_normal_language(file, data.items_iter(), config.source_language)) # 性能更好
-                target.extend(self._filter_normal_language(file, file_items, config.source_language))
-
-        print("")
-        for item in tqdm(target):
+        for item in target:
             item.translation_status = TranslationStatus.EXCLUDED
-
-        # 输出结果
-        print(f"[LanguageFilter] 语言过滤已完成，共过滤 {len(target)} 个不包含目标语言的条目 ...")
-        print("")
+        logger.info("[LanguageFilter] 累计排除 %d 条（含常规过滤），项目共 %d 条", len(target), progress.total)
 
     # 判断字符是否为汉字（中文）字符
     def is_cjk(self, char: str) -> bool:
@@ -255,12 +242,12 @@ class LanguageFilter:
             return code_to_function[language_code[:2]]
 
         # 未知语言默认使用拉丁文过滤函数
-        print(f"[[red]WARNING[/]] [LanguageFilter] 文件 {path} 未知的语言代码 {language_code}，无法使用内置语言过滤函数")
+        logger.warning(f"[LanguageFilter] 文件 {path} 未知的语言代码 {language_code}，无法使用内置语言过滤函数")
         return None
 
     def _filter_target_language_match(self, path, file_items, language):
         """处理检测语言与目标语言相同的情况"""
-        print(f"[LanguageFilter] 文件 {path} 检测到的主要语言 {language} 与译文语言相同，将只翻译不符合该语言特征的文本")
+        logger.info(f"[LanguageFilter] 文件 {path} 检测到的主要语言 {language} 与译文语言相同，将只翻译不符合该语言特征的文本")
 
         has_any = self.get_filter_function(language, path)
         if has_any is not None:
@@ -282,7 +269,7 @@ class LanguageFilter:
 
     def _filter_unknown_language(self, path, file_items):
         """处理未知语言的文件"""
-        print(f"[LanguageFilter] 文件 {path} 未检测到具体语言，将只翻译置信度较高（大于0.82）的文本行")
+        logger.info(f"[LanguageFilter] 文件 {path} 未检测到具体语言，将只翻译置信度较高（大于0.82）的文本行")
 
         return [item for item in file_items
                 if item.translation_status == TranslationStatus.EXCLUDED or

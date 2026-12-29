@@ -13,13 +13,13 @@ class TextFilter:
         self.code_text_filter = CodeTextFilter()
         self.special_text_filter = SpecialTextFilter()
 
-    def filter_project(self, config: TaskConfig, project: CacheProject) -> None:
-        self.general_text_filter.filter_text(project)
+    def filter_project(self, config: TaskConfig, project: CacheProject, is_cancelled=None) -> None:
+        self.general_text_filter.filter_text(project, is_cancelled)
 
         if getattr(config, "language_filter_switch", True):
-            self.language_text_filter.filter_text(config, project)
+            self.language_text_filter.filter_text(config, project, is_cancelled)
 
         if getattr(config, "code_filter_switch", False):
-            self.code_text_filter.filter_text(project)
+            self.code_text_filter.filter_text(project, is_cancelled)
 
-        self.special_text_filter.filter_text(project)
+        self.special_text_filter.filter_text(project, is_cancelled)

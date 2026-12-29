@@ -12,6 +12,7 @@ from Backend.core.config import ConfigMixin
 from Backend.core.log import LogMixin
 from Backend.domain.config.task_config import TaskConfig
 from Backend.domain.models.cache_project import CacheProject, CacheProjectStatistics
+from Backend.domain.text.filters.progress import StageProgress
 
 
 class TaskExecutor(ConfigMixin, LogMixin):
@@ -124,8 +125,14 @@ class TaskExecutor(ConfigMixin, LogMixin):
 
         def prepared(model):
             # Keep worker-owned data separate from cache snapshots and UI edits.
+            progress = StageProgress("构建项目快照", 2, caller_context.is_cancelled)
+            payload = model.to_dict()
+            progress.advance(1)
+            snapshot = CacheProject.from_dict(payload)
+            del payload
+            progress.advance(1)
             with self.cache_manager.file_lock:
-                self.cache_manager.project = CacheProject.from_dict(model.to_dict())
+                self.cache_manager.project = snapshot
                 self.cache_manager.project.stats_data = CacheProjectStatistics.from_dict(
                     cumulative_statistics(model.stats_data.to_dict())
                 )
@@ -174,6 +181,10 @@ class TaskExecutor(ConfigMixin, LogMixin):
                 baseline = previous_statistics.to_dict()
             result = translate_model(self.cache_manager.project, self.config, service_context)
             self.translation_clock_running = False
+            if result["status"] == "cancelled" and result["model"] is self.cache_manager.project:
+                # No changes were published. Do not serialize a large untouched
+                # project a second time into the desktop job history.
+                return {"status": "cancelled", "report": result["report"]}
             statistics = cumulative_statistics(result["model"].stats_data.to_dict())
             result["model"].stats_data = CacheProjectStatistics.from_dict(statistics)
             result["report"]["statistics"] = statistics

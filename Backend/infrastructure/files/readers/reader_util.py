@@ -606,6 +606,10 @@ def remove_html_tags(source_text):
     # 清理无效的 surrogate 字符（U+D800-U+DFFF）
     # 这些字符在 UTF-8 中不能单独存在
     cleaned_text = source_text.encode('utf-8', errors='ignore').decode('utf-8')
+    # Plain game strings can look like paths to BeautifulSoup. Keep entity
+    # decoding for strings containing '&', even when there are no tags.
+    if "<" not in cleaned_text and "&" not in cleaned_text:
+        return cleaned_text
 
     try:
         soup = BeautifulSoup(cleaned_text, 'html.parser')
