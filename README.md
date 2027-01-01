@@ -49,7 +49,9 @@
 * **第一步：配置接口**
   > <img src="https://raw.githubusercontent.com/NEKOparapa/AiNiee/main/Example%20image/三步走/第一步.png">
 
-  - 翻译接口：翻译、转录或生图所调用的AI模型，需要付费使用，[接口设置说明 - DeepSeek](https://github.com/NEKOparapa/AiNiee/wiki/%E5%9C%A8%E7%BA%BF%E6%8E%A5%E5%8F%A3%E2%80%90Deepseek)
+  - 在线接口的费用由服务商决定。可参考 [DeepSeek 接口设置说明](https://github.com/NEKOparapa/AiNiee/wiki/%E5%9C%A8%E7%BA%BF%E6%8E%A5%E5%8F%A3%E2%80%90Deepseek)。
+  - 使用本地 **TranslateGemma** 时，在「接口管理 → 翻译接口 → 添加接口 → 专用翻译模型」中选择 TranslateGemma。服务需支持 OpenAI 兼容的 `/v1/completions`。[Lemonade](https://lemonade-server.ai/docs/api/openai/) 的默认地址为 `http://127.0.0.1:13305/v1`。填写服务中注册的模型 ID，可通过 `/v1/models` 查询。未启用鉴权时密钥留空。
+  - 测试接口通过后，在「功能接口绑定」中将它绑定到翻译，其他任务使用通用模型。TranslateGemma 逐条翻译，保留译前和译后替换，不附加上文、通用提示词或术语表。自动识别失败或单独翻译术语表时，请手动选择源语言。
 
 
 * **第二步：拖入文件夹**

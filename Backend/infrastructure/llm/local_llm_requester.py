@@ -10,6 +10,40 @@ class LocalLLMRequester(LogMixin, Base):
     def __init__(self) -> None:
         pass
 
+    def request_translation(self, messages, system_prompt, platform_config):
+        """Submit a rendered translation prompt without applying a second chat template."""
+        adapter = platform_config["_translation_adapter"]
+        if system_prompt or len(messages) != 1 or messages[0].get("role") != "user":
+            raise ValueError("专用翻译接口只接受单条翻译请求")
+        try:
+            client = LLMClientFactory().get_openai_client({
+                **platform_config, "api_key": platform_config.get("api_key") or "no_key_required",
+            })
+            params = {
+                "model": platform_config["model_name"],
+                "prompt": messages[0]["content"],
+                "max_tokens": adapter.max_output_tokens,
+                "stop": list(adapter.stop),
+                "timeout": platform_config.get("request_timeout", REQUEST_TIMEOUT_SECONDS),
+            }
+            if platform_config.get("temperature") is not None:
+                params["temperature"] = platform_config["temperature"]
+            response = client.completions.create(**params)
+            choice = response.choices[0]
+            usage = getattr(response, "usage", None)
+            prompt_tokens = getattr(usage, "prompt_tokens", None)
+            completion_tokens = getattr(usage, "completion_tokens", None)
+            content = adapter.clean_output(choice.text or "")
+            if (not content or getattr(choice, "finish_reason", None) in ("length", "content_filter")
+                    or (completion_tokens or 0) >= adapter.max_output_tokens):
+                self.error("专用翻译接口返回空译文或译文被截断")
+                return True, None, None, prompt_tokens, completion_tokens
+            return False, "", content, prompt_tokens, completion_tokens
+        except Exception as error:
+            if not request_cancelled(platform_config):
+                self.error(f"专用翻译接口请求失败 ... {error}", error)
+            return True, None, None, None, None
+
     # 发起请求
     def request_LocalLLM(self, messages, system_prompt, platform_config) -> tuple[bool, str, str, int, int]:
         try:

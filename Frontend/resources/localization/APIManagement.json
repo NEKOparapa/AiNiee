@@ -157,6 +157,21 @@
       "繁中": "本地部署的模型介面",
       "English": "Locally Deployed Model Interface"
     },
+    "专用翻译模型": {
+      "简中": "专用翻译模型",
+      "繁中": "專用翻譯模型",
+      "English": "Dedicated translation models"
+    },
+    "仅用于翻译，使用模型自带的翻译模板": {
+      "简中": "仅用于翻译，使用模型自带的翻译模板",
+      "繁中": "僅用於翻譯，使用模型內建的翻譯範本",
+      "English": "Translation only, using each model’s own template"
+    },
+    "仅翻译正文，不使用通用提示词、术语表或上文。请填写服务实际提供的模型 ID，未启用鉴权时密钥可留空。": {
+      "简中": "仅翻译正文，不使用通用提示词、术语表或上文。请填写服务实际提供的模型 ID，未启用鉴权时密钥可留空。",
+      "繁中": "僅翻譯正文，不使用通用提示詞、術語表或上文。請填寫服務實際提供的模型 ID，未啟用驗證時金鑰可留空。",
+      "English": "Translates the text alone, without general prompts, glossaries or previous lines. Enter the model ID from your server. Leave the key blank if authentication is disabled."
+    },
     "官方接口": {
       "简中": "官方接口",
       "繁中": "官方介面",

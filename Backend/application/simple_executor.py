@@ -4,8 +4,10 @@ import re
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
 from Backend.application.execution_context import ExecutionContext
+from Backend.application.tasks.translator_task import TranslatorTask
 from Backend.core.log import LogMixin
 from Backend.infrastructure.llm.llm_requester import LLMRequester
+from Backend.infrastructure.llm.request_limiter import RequestLimiter
 from Backend.domain.config.task_config import TaskConfig
 from Backend.domain.languages import get_source_language_for_file
 from Backend.domain.responses.response_extractor import ResponseExtractor
@@ -13,13 +15,28 @@ from Backend.domain.responses.response_checker import ResponseChecker
 from Backend.domain.prompts.prompt_builder import PromptBuilder
 from Backend.domain.prompts.prompt_builder_polishing import PromptBuilderPolishing
 from Backend.domain.prompts.glossary_helper import GlossaryHelper
-from Backend.domain.models.cache_item import TranslationStatus
+from Backend.domain.models.cache_item import CacheItem, TranslationStatus
+from Backend.domain.translation_models import translation_adapter_for
 
 
 class SimpleExecutor(LogMixin):
     @staticmethod
     def _configuration(role):
         return TaskConfig.from_snapshot(TaskConfig.read_snapshot(), interface_role=role)
+
+    @staticmethod
+    def _single_translator(config, source_language, context):
+        # Surface unresolved automatic detection once, before scheduling any requests.
+        config.translation_adapter.build_prompt(source_language, config.target_language, "")
+        limiter = RequestLimiter()
+        limiter.set_limit(config.rpm_limit)
+
+        def translate(text):
+            item = CacheItem(source_text=text)
+            result = TranslatorTask.translate_one(config, limiter, source_language, context, item)
+            return item.translated_text if result["check_result"] else None
+
+        return translate
 
     def _run_batches(self, batches, worker, config, context, operation, accept=None):
         """Keep at most one request per worker in flight; drain successful results on stop."""
@@ -104,6 +121,7 @@ class SimpleExecutor(LogMixin):
         api_key = data.get("api_key")
         api_format = data.get("api_format", "")
         model_name = data.get("model")
+        adapter = translation_adapter_for(data)
         auto_complete = data.get("auto_complete")
         extra_body = data.get("extra_body", {})
         region = data.get("region")
@@ -155,13 +173,12 @@ class SimpleExecutor(LogMixin):
                 break
 
             # 构建 Prompt
-            messages = [
-                {
-                    "role": "user",
-                    "content": "小可爱，你在干嘛"
-                }
-            ]
-            system_prompt = "你接下来要扮演我的女朋友，名字叫欣雨，请你以女朋友的方式回复我。"
+            if adapter:
+                messages = adapter.messages("en", "zh-Hans", "Good morning.")
+                system_prompt = ""
+            else:
+                messages = [{"role": "user", "content": "小可爱，你在干嘛"}]
+                system_prompt = "你接下来要扮演我的女朋友，名字叫欣雨，请你以女朋友的方式回复我。"
 
             # 打印日志
             self.print("")
@@ -196,6 +213,8 @@ class SimpleExecutor(LogMixin):
                 "temperature": data.get("temperature"),
             }
 
+            if adapter:
+                platform_config["_translation_adapter"] = adapter
             # 尝试请求前再次检查，避免日志/准备期间取消后仍发出请求。
             if context.is_cancelled():
                 break
@@ -207,7 +226,10 @@ class SimpleExecutor(LogMixin):
             )
 
             # 测试成功
-            if skip == False:
+            if adapter and not skip and not re.search(r"[\u3400-\u9fff]", response_content or ""):
+                self.error("专用翻译接口测试未返回中文译文，请检查模型 ID 和接口地址。")
+                skip = True
+            if not skip:
                 self.info("接口测试成功 ...")
                 self.info(f"接口返回信息 - {response_content}")
                 # 储存结果
@@ -256,7 +278,11 @@ class SimpleExecutor(LogMixin):
                     "total_count": len(untranslated_items)}
         config = self._configuration("translate")
         target_language = config.target_language
-        groups = [untranslated_items[i:i + 50] for i in range(0, len(untranslated_items), 50)]
+        translate_one = None
+        if config.translation_adapter:
+            translate_one = self._single_translator(config, config.source_language, context)
+        size = 1 if translate_one else 50
+        groups = [untranslated_items[i:i + size] for i in range(0, len(untranslated_items), size)]
         total_groups = len(groups)
 
         def translate_group(group_idx: int, current_group: list) -> tuple:
@@ -265,6 +291,10 @@ class SimpleExecutor(LogMixin):
             if context.is_cancelled():
                 return None
             try:
+                if translate_one:
+                    src = current_group[0]["src"]
+                    dst = translate_one(src)
+                    return [(src, dst)] if dst else None
                 platform_config = config.get_active_platform_configuration()
                 platform_config["is_cancelled"] = context.is_cancelled
                 has_info = any(item.get("info") for item in current_group)
@@ -400,11 +430,19 @@ class SimpleExecutor(LogMixin):
                 source_language = get_source_language_for_file(
                     config.source_language, config.target_language, data.get("language_stats"),
                 ) if operation == "translate" else None
-                batches = [items[i:i + 20] for i in range(0, len(items), 20)]
+                translate_one = None
+                if config.translation_adapter:
+                    translate_one = self._single_translator(config, source_language, context)
+                size = 1 if translate_one else 20
+                batches = [items[i:i + size] for i in range(0, len(items), size)]
 
                 def worker(batch_idx, batch_items):
                     if context.is_cancelled():
                         return None
+                    if translate_one:
+                        item = batch_items[0]
+                        dst = translate_one(item["source_text"])
+                        return {item["text_index"]: dst} if dst else None
                     platform_config = config.get_active_platform_configuration()
                     platform_config["is_cancelled"] = context.is_cancelled
                     source = {str(i): item["source_text"] for i, item in enumerate(batch_items)}

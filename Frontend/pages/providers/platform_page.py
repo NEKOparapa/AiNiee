@@ -212,17 +212,23 @@ class PlatformPage(QFrame, ConfigMixin, ToastMixin, Base):
             "icon": FluentIcon.CONNECT,
             "order": 0,
         },
+        "translation": {
+            "title_key": "专用翻译模型",
+            "description": "仅用于翻译，使用模型自带的翻译模板",
+            "icon": FluentIcon.LANGUAGE,
+            "order": 1,
+        },
         "online": {
             "title_key": "官方接口",
             "description": "官方平台提供的在线接口",
             "icon": FluentIcon.CLOUD,
-            "order": 1,
+            "order": 2,
         },
         "custom": {
             "title_key": "自定义接口",
             "description": "第三方或自定义配置的接口",
             "icon": FluentIcon.ASTERISK,
-            "order": 2,
+            "order": 3,
         },
     }
 
@@ -308,7 +314,7 @@ class PlatformPage(QFrame, ConfigMixin, ToastMixin, Base):
 
     def _populate_api_cards(self, config):
         platforms = config.get("platforms", {})
-        grouped_platforms = {"local": [], "online": [], "custom": []}
+        grouped_platforms = {name: [] for name in self.GROUP_CONFIG}
 
         for tag, api_data in platforms.items():
             group = api_data.get("group", "custom")
@@ -529,6 +535,8 @@ class PlatformPage(QFrame, ConfigMixin, ToastMixin, Base):
             self.window,
             platform_options,
             config.get("api_settings", {}),
+            translation_only={tag for tag, platform in config["platforms"].items()
+                              if platform.get("group") == "translation"},
         )
         if not dialog.exec():
             return

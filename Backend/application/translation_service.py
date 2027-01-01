@@ -3,6 +3,7 @@ import copy
 import time
 from concurrent.futures import FIRST_COMPLETED, CancelledError, ThreadPoolExecutor, wait
 from dataclasses import replace
+from functools import partial
 from types import SimpleNamespace
 
 from Backend.application.execution_context import ExecutionContext
@@ -17,6 +18,7 @@ from Backend.domain.models.cache_project import CacheProjectStatistics
 from Backend.domain.models.intermediate import generate_item_chunks, parse_model
 from Backend.domain.prompts.glossary_helper import GlossaryHelper
 from Backend.domain.text.filters.text_filter import TextFilter
+from Backend.domain.translation_models import TranslationAdapter
 from Backend.infrastructure.llm.request_limiter import RequestLimiter
 
 
@@ -213,6 +215,18 @@ def translate_model(model, config=None, context=None) -> dict:
         if item.item_id in preserved:
             item.translation_status = preserved[item.item_id]
     candidates = [item for item in all_items if item.translation_status == TranslationStatus.UNTRANSLATED]
+    dedicated = isinstance(getattr(resolved, "translation_adapter", None), TranslationAdapter)
+    if dedicated:
+        # Validate before the desktop commits a fresh project snapshot. An
+        # unresolved language cannot be fixed by resending every item.
+        for file in active.files.values():
+            if not any(item.translation_status == TranslationStatus.UNTRANSLATED for item in file.items):
+                continue
+            source = get_source_language_for_file(resolved.source_language, resolved.target_language, file.language_stats)
+            try:
+                resolved.translation_adapter.build_prompt(source, resolved.target_language, "")
+            except ValueError as error:
+                raise PipelineError("INVALID_TRANSLATION_CONFIG", f"{file.storage_path} - {error}") from error
     for item in candidates:
         item.translated_text = ""
         item.model = ""
@@ -244,7 +258,7 @@ def translate_model(model, config=None, context=None) -> dict:
             result = {"check_result": False, "error": "翻译批次返回结构无效"}
         if result.get("cancelled"):
             return
-        statistics.total_requests += 1
+        statistics.total_requests += result.get("request_count", 1)
         statistics.error_requests += 0 if result.get("check_result") else 1
         prompt_tokens = result.get("prompt_tokens", 0) or 0
         completion_tokens = result.get("completion_tokens", 0) or 0
@@ -281,11 +295,14 @@ def translate_model(model, config=None, context=None) -> dict:
                 resolved.lines_limit = max(1, resolved.lines_limit // 2)
                 resolved.tokens_limit = max(1, resolved.tokens_limit // 2)
             stage = "batching"
-            chunks, previous, file_paths = generate_item_chunks(
-                active, "token" if resolved.tokens_limit_switch else "line",
-                resolved.tokens_limit if resolved.tokens_limit_switch else resolved.lines_limit,
-                resolved.pre_line_counts,
-            )
+            if dedicated:
+                chunks, previous, file_paths = generate_item_chunks(active, "line", 1, 0)
+            else:
+                chunks, previous, file_paths = generate_item_chunks(
+                    active, "token" if resolved.tokens_limit_switch else "line",
+                    resolved.tokens_limit if resolved.tokens_limit_switch else resolved.lines_limit,
+                    resolved.pre_line_counts,
+                )
             tasks = []
             stage = "batch_preparation"
             for items, earlier, file_path in zip(chunks, previous, file_paths):
@@ -294,20 +311,25 @@ def translate_model(model, config=None, context=None) -> dict:
                 source_language = get_source_language_for_file(
                     resolved.source_language, resolved.target_language, project.get_file(file_path).language_stats,
                 )
+                if dedicated:
+                    # Construct the text processor only when this item starts running.
+                    run = partial(TranslatorTask.translate_one, resolved, limiter, source_language, context, items[0])
+                    tasks.append((run, items, file_path))
+                    continue
                 task = TranslatorTask(resolved, limiter, source_language, context=context)
                 task.set_items(items)
                 task.set_previous_items(earlier)
                 task.prepare(resolved.target_platform)
-                tasks.append((task, items, file_path))
+                tasks.append((task.start, items, file_path))
             GlossaryHelper.clear_cache()
             stage = "batch_execution"
             executor = ThreadPoolExecutor(max_workers=max(1, min(resolved.worker_thread_counts, len(tasks))), thread_name_prefix="translator")
             pending = {}
             try:
-                for task, items, file_path in tasks:
+                for run, items, file_path in tasks:
                     if context.is_cancelled():
                         break
-                    pending[executor.submit(task.start)] = (items, file_path)
+                    pending[executor.submit(run)] = (items, file_path)
                 while pending:
                     if context.is_cancelled():
                         for future in pending:

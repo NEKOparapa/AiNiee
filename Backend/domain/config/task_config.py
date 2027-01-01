@@ -12,6 +12,7 @@ from Backend.core.headers import normalize_extra_headers
 from Backend.domain.config.tables import TableConfigHelper
 from Backend.domain.config.request_defaults import normalize_request_timeouts
 from Backend.domain.config.platform_concurrency import normalize_platform_concurrency, validate_thread_count
+from Backend.domain.translation_models import translation_adapter_for
 from Backend.core.paths import auto_output_dir
 from Backend.core.log import LogMixin
 from Backend.infrastructure.llm.auto_concurrency import (
@@ -39,6 +40,7 @@ class TaskConfig(ConfigMixin, LogMixin, Base):
         self.apikey_index = 0
         self.apikey_list = []
         self._auto_concurrency = None
+        self.translation_adapter = None
         self.project_characters_data = []
         self.project_terms_data = []
         self.project_non_translate_data = []
@@ -350,6 +352,9 @@ class TaskConfig(ConfigMixin, LogMixin, Base):
             raise ValueError("当前配置文件中未设置可用接口，请到接口管理页面激活或绑定接口。")
 
         platform_data = self.platforms.get(self.target_platform, {})
+        self.translation_adapter = translation_adapter_for(platform_data)
+        if self.translation_adapter and self.interface_role != "translate":
+            raise ValueError("专用翻译模型仅支持翻译，请在功能接口绑定中为其他任务选择通用模型。")
 
         # 获取模型类型
         self.model = platform_data.get("model")
@@ -398,8 +403,12 @@ class TaskConfig(ConfigMixin, LogMixin, Base):
         if user_thread_counts > 0:
             return user_thread_counts
 
+        if self.translation_adapter:
+            # A single RyzenAI process serializes inference. Allow explicit overrides above.
+            return 1
+
         # 如果是本地类接口，尝试访问 slots 数
-        elif target_platform.startswith("sakura") or target_platform.startswith("LocalLLM"):
+        if target_platform.startswith("sakura") or target_platform.startswith("LocalLLM"):
             num = self.get_llama_cpp_slots_num(self.platforms.get(target_platform).get("api_url"))
             slots = min(MAX_AUTO_CONCURRENCY, num) if num > 0 else 2
             self._auto_concurrency = AutoConcurrency(rpm_limit, self.request_timeout, fixed_limit=slots)
@@ -480,6 +489,8 @@ class TaskConfig(ConfigMixin, LogMixin, Base):
             "thinking_level": platform_data.get("thinking_level", "high"),
         }
 
+        if self.translation_adapter:
+            params["_translation_adapter"] = self.translation_adapter
         if self._auto_concurrency is not None:
             params["_auto_concurrency"] = self._auto_concurrency
         return params

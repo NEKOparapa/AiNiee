@@ -441,8 +441,9 @@ class TextProcessor():
                 self.auto_compiled_patterns
             )
 
-        # 处理数字序号
-        processed_text = self.digital_sequence_preprocessing(processed_text)
+        # 仅编号批次需要转义正文行首的数字，纯文本翻译保留原样。
+        if not getattr(config, "translation_adapter", None):
+            processed_text = self.digital_sequence_preprocessing(processed_text)
 
         return processed_text, prefix_codes, suffix_codes, placeholder_order, affix_whitespace_storage
 
@@ -465,8 +466,8 @@ class TextProcessor():
         if post_translation_switch:
             restored = self.replace_after_translation(restored)
 
-        # 数字序号还原
-        restored = self.digital_sequence_recovery(restored)
+        if not getattr(config, "translation_adapter", None):
+            restored = self.digital_sequence_recovery(restored)
 
         # 空白、换行还原 - 总是执行（与处理时保持一致）
         restored = self.restore_affix_whitespace(affix_whitespace_storage, restored)

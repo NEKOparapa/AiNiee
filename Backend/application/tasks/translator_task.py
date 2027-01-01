@@ -22,6 +22,7 @@ from Backend.infrastructure.llm.request_limiter import RequestLimiter
 from Backend.infrastructure.tokenizers.tokener import Tokener
 
 from Backend.domain.text.text_processor import TextProcessor
+from Backend.domain.translation_models import split_translation_text
 from Backend.domain.text.epub_markup import (
     TOKEN_RE, EPUB_TOKEN_INSTRUCTION, validate_tokens,
 )
@@ -33,6 +34,7 @@ class TranslatorTask(LogMixin, Base):
         super().__init__()
 
         self.config = config
+        self.adapter = getattr(config, "translation_adapter", None)
         self.context = context
         self.request_limiter = request_limiter
         self.text_normalizer = TextNormalizer()
@@ -56,6 +58,15 @@ class TranslatorTask(LogMixin, Base):
         self.placeholder_order = {}
         # 前后换行空格处理信息存储
         self.affix_whitespace_storage = {}
+
+    @classmethod
+    def translate_one(cls, config, limiter, source_lang, context, item):
+        """Run all parts of a dedicated model translation before committing the item."""
+        task = cls(config, limiter, source_lang, context)
+        task.set_items([item])
+        task.set_previous_items([])
+        task.prepare(config.target_platform)
+        return task.start()
 
 
     # 设置缓存数据
@@ -89,6 +100,13 @@ class TranslatorTask(LogMixin, Base):
                 self.source_text_dict
             )
         
+        # Dedicated prompts are rendered per segment, after preprocessing. Never
+        # append chat instructions (including the EPUB instruction) to the source.
+        if self.adapter:
+            if self.row_count != 1:
+                raise ValueError("专用翻译模型每次仅支持一个文本条目")
+            return
+
         # 生成请求指令
         if target_platform.startswith("sakura"):  # sakura接口的标签都是sakura开头
             self.messages, self.system_prompt, self.extra_log = PromptBuilderSakura.generate_prompt_sakura(
@@ -128,24 +146,21 @@ class TranslatorTask(LogMixin, Base):
         return self.unit_translation_task()
 
 
-    # 单请求翻译任务
-    def unit_translation_task(self) -> dict:
-        # 任务开始的时间
-        task_start_time = time.time()
-
+    def _request(self, messages, system_prompt, tokens):
+        started = time.monotonic()
         while True:
             # 检测是否收到停止翻译事件
             if self.context is not None and self.context.is_cancelled():
-                return {"check_result": False, "row_count": 0, "cancelled": True, "error": "操作已取消"}
+                raise InterruptedError("操作已取消")
 
             # 检查是否超时，超时则直接跳过当前任务，以避免死循环
-            if time.time() - task_start_time >= self.config.request_timeout:
-                return {"check_result": False, "row_count": 0, "error": "等待请求限流超时"}
+            if time.monotonic() - started >= self.config.request_timeout:
+                raise TimeoutError("等待请求限流超时")
 
             # 检查 RPM 和单次 token 上限，如果符合条件，则继续
-            allowed = (self.request_limiter.token_limiter(self.request_tokens_consume)
+            allowed = (self.request_limiter.token_limiter(tokens)
                        if self.config._auto_concurrency is not None
-                       else self.request_limiter.check_limiter(self.request_tokens_consume))
+                       else self.request_limiter.check_limiter(tokens))
             if allowed:
                 break
 
@@ -162,12 +177,55 @@ class TranslatorTask(LogMixin, Base):
         platform_config["system_cache_prefix_len"] = self.system_cache_prefix_len
 
         # 发起请求
-        requester = LLMRequester()
-        skip, response_think, response_content, prompt_tokens, completion_tokens = requester.sent_request(
-            self.messages,
-            self.system_prompt,
-            platform_config
-        )
+        return LLMRequester().sent_request(messages, system_prompt, platform_config)
+
+    def _translate_plain_text(self, task_start_time):
+        usage = {"request_count": 0, "prompt_tokens": 0, "completion_tokens": 0}
+
+        def translate_part(part):
+            if not part.strip():
+                return part
+            messages = self.adapter.messages(self.source_lang, self.config.target_language, part)
+            estimate = Tokener.calculate_tokens(self, messages, "")
+            skip, _, content, prompt_tokens, completion_tokens = self._request(messages, "", estimate)
+            usage["request_count"] += 1
+            usage["prompt_tokens"] += prompt_tokens if prompt_tokens is not None else estimate
+            usage["completion_tokens"] += completion_tokens or 0
+            if self.context is not None and self.context.is_cancelled():
+                raise InterruptedError("操作已取消")
+            if skip or not content or not content.strip():
+                raise ValueError("专用翻译请求失败或译文不完整")
+            # restore_all associates whitespace and markup with physical lines.
+            # If a model merged them, translate each line once before giving up.
+            if part.strip().count("\n") != content.strip().count("\n"):
+                if "\n" not in part.strip():
+                    raise ValueError("专用翻译模型返回了多余的换行")
+                return "\n".join(translate_part(line) for line in part.split("\n"))
+            prefix = part[:len(part) - len(part.lstrip())]
+            suffix = part[len(part.rstrip()):]
+            return prefix + content.strip() + suffix
+
+        try:
+            parts = split_translation_text(self.source_text_dict["0"], self.adapter.max_source_bytes)
+            content = "".join(translate_part(part) for part in parts)
+        except (ValueError, TimeoutError, InterruptedError) as error:
+            return {**usage, "check_result": False, "row_count": 0, "error": str(error),
+                    "cancelled": isinstance(error, InterruptedError)}
+        result = self._finish_translation(task_start_time, "", content, usage["prompt_tokens"],
+                                          usage["completion_tokens"], {"0": content})
+        return {**result, **usage}
+
+    def unit_translation_task(self) -> dict:
+        task_start_time = time.time()
+        if self.adapter:
+            return self._translate_plain_text(task_start_time)
+        try:
+            skip, response_think, response_content, prompt_tokens, completion_tokens = self._request(
+                self.messages, self.system_prompt, self.request_tokens_consume,
+            )
+        except (InterruptedError, TimeoutError) as error:
+            return {"check_result": False, "row_count": 0, "error": str(error),
+                    "cancelled": isinstance(error, InterruptedError)}
 
         # 如果请求结果标记为 skip，即有运行错误发生，则直接返回错误信息，停止后续任务
         if skip == True:
@@ -205,14 +263,20 @@ class TranslatorTask(LogMixin, Base):
 
         # 提取回复内容
         response_dict = ResponseExtractor.text_extraction(self, self.source_text_dict, response_content)
+        return self._finish_translation(task_start_time, response_think, response_content,
+                                        prompt_tokens, completion_tokens, response_dict)
 
+    def _finish_translation(self, task_start_time, response_think, response_content,
+                            prompt_tokens, completion_tokens, response_dict):
         # Alignment is a batch invariant; semantic failures belong to an item.
         batch_error, item_errors = ResponseChecker.check_response_items(
             self.config, self.placeholder_order, response_content,
             response_dict, self.source_text_dict, self.source_lang,
+            plain_text=bool(self.adapter),
         )
-        response_dict = (ResponseExtractor.remove_numbered_prefix(self, response_dict)
-                         if isinstance(response_dict, dict) else {})
+        if not self.adapter:
+            response_dict = (ResponseExtractor.remove_numbered_prefix(self, response_dict)
+                             if isinstance(response_dict, dict) else {})
         accepted = {}
         if not batch_error:
             for index, item in enumerate(self.items):

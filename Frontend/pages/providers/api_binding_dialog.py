@@ -14,14 +14,11 @@ class APIBindingDialog(MessageBoxBase, ConfigMixin):
         ("proofread", "校对接口", "自动校对流程使用的接口平台"),
     )
 
-    def __init__(self, window, platform_options: list[tuple[str, str]], api_settings: dict):
+    def __init__(self, window, platform_options: list[tuple[str, str]], api_settings: dict, *, translation_only=()):
         super().__init__(window)
 
         self.platform_options = list(platform_options or [])
-        self.binding_options = [
-            (self.FOLLOW_ACTIVE_OPTION[0], self.tra(self.FOLLOW_ACTIVE_OPTION[1])),
-            *self.platform_options,
-        ]
+        self.translation_only = set(translation_only)
         self.api_settings = dict(api_settings or {})
         self.combo_boxes = {}
 
@@ -66,32 +63,17 @@ class APIBindingDialog(MessageBoxBase, ConfigMixin):
 
             combo_box = ComboBox(row)
             combo_box.setMinimumWidth(200)
-            for _, option_name in self.binding_options:
-                combo_box.addItem(option_name)
-            combo_box.setCurrentIndex(self._find_current_index(role_key))
+            combo_box.addItem(self.tra(self.FOLLOW_ACTIVE_OPTION[1]))
+            for tag, option_name in self.platform_options:
+                if role_key != "translate" and tag in self.translation_only:
+                    continue
+                combo_box.addItem(option_name, userData=tag)
+                if self.api_settings.get(role_key) == tag:
+                    combo_box.setCurrentIndex(combo_box.count() - 1)
 
             layout.addWidget(combo_box)
             self.combo_boxes[role_key] = combo_box
             self.viewLayout.addWidget(row)
 
-    def _resolve_current_tag(self, role_key: str) -> str | None:
-        valid_tags = {tag for tag, _ in self.platform_options}
-        role_tag = self.api_settings.get(role_key)
-        if role_tag in valid_tags:
-            return role_tag
-
-        return None
-
-    def _find_current_index(self, role_key: str) -> int:
-        current_tag = self._resolve_current_tag(role_key)
-        for index, (tag, _) in enumerate(self.binding_options):
-            if tag == current_tag:
-                return index
-        return 0
-
     def get_bindings(self) -> dict:
-        bindings = {}
-        for role_key, combo_box in self.combo_boxes.items():
-            index = combo_box.currentIndex()
-            bindings[role_key] = self.binding_options[index][0] if 0 <= index < len(self.binding_options) else None
-        return bindings
+        return {role: combo.currentData() for role, combo in self.combo_boxes.items()}

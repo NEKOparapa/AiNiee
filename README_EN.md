@@ -43,7 +43,9 @@
 * **Step 1: Configure Interface**
   > <img src="https://raw.githubusercontent.com/NEKOparapa/AiNiee/main/Example%20image/三步走/Step1.png">
 
-  - Translation API: Configure the AI model used for document translation. API usage is billed by the provider. [Setup guide — DeepSeek (Chinese)](https://github.com/NEKOparapa/AiNiee/wiki/在线接口‐Deepseek)
+  - Online API charges depend on the provider. See the [DeepSeek setup guide (Chinese)](https://github.com/NEKOparapa/AiNiee/wiki/在线接口‐Deepseek).
+  - To run **TranslateGemma** locally, add an interface under **Dedicated translation models** and select TranslateGemma. Your server must support OpenAI-compatible `/v1/completions`. [Lemonade](https://lemonade-server.ai/docs/api/openai/) defaults to `http://127.0.0.1:13305/v1`. Enter the model ID listed by your server at `/v1/models`. Leave the key blank if authentication is disabled.
+  - Test the interface and bind it to translation. Use a general model for other tasks. TranslateGemma translates one entry at a time and applies pre- and post-translation replacements. It omits chat prompts, glossary hints, and previous entries. Select the source language manually for glossary translation or if automatic detection fails.
   
 * **Step 2: Drag into the folder**
   > <img src="https://raw.githubusercontent.com/NEKOparapa/AiNiee/main/Example%20image/三步走/Step2.png">

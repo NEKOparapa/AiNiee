@@ -20,7 +20,8 @@ class ResponseChecker():
         pass
 
     @staticmethod
-    def check_response_items(config, placeholder_order, response_str, response_dict, source_text_dict, source_lang):
+    def check_response_items(config, placeholder_order, response_str, response_dict, source_text_dict, source_lang,
+                             *, plain_text=False):
         """Validate alignment for the whole reply, then localize content errors.
 
         A broken envelope, key set or numbering makes every mapping unsafe.
@@ -28,7 +29,9 @@ class ResponseChecker():
         Return (batch_error, errors_by_response_key).
         """
         switches = config.response_check_switch
-        if not isinstance(response_str, str) or not contains_special_chars(response_str):
+        if plain_text and (len(source_text_dict) != 1 or response_dict != {"0": response_str}):
+            return "专用翻译模型的回复无法与原文对应", {}
+        if not isinstance(response_str, str) or (not plain_text and not contains_special_chars(response_str)):
             return "模型已拒绝翻译或格式错误", {}
         if not isinstance(response_dict, dict) or not check_text_line_count(source_text_dict, response_dict):
             return "【行数错误】 - 行数不一致", {}
@@ -39,10 +42,10 @@ class ResponseChecker():
 
         semantic_source = {key: TOKEN_RE.sub('', text) for key, text in source_text_dict.items()}
         semantic_response = {key: TOKEN_RE.sub('', text) for key, text in response_dict.items()}
-        # Keep the existing batch-level similarity heuristic. Testing each
-        # proper name independently would reject unchanged Ubuntu/Windows etc.
+        # Chat replies use the batch-level heuristic. Dedicated models never
+        # have a multi-item batch, so apply the enabled check to their one item.
         returned_original = switches.get('return_to_original_text_check', False) and not check_dicts_equal(
-            semantic_source, semantic_response)
+            semantic_source, semantic_response, check_single=plain_text)
         source_language = TranslatorUtil.map_language_code_to_name(source_lang)
         errors = {}
         for key, source in source_text_dict.items():

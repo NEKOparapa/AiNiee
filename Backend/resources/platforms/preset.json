@@ -51,6 +51,33 @@
                 "think_switch"
             ]
         },
+        "translategemma": {
+            "tag": "translategemma",
+            "group": "translation",
+            "translation_adapter": "translategemma",
+            "name": "TranslateGemma",
+            "api_url": "http://127.0.0.1:13305/v1",
+            "api_key": "",
+            "api_format": "OpenAI",
+            "icon": "google",
+            "user_thread_counts": 1,
+            "rpm_limit": 2000,
+            "model": "translategemma-4b-it",
+            "temperature": 0.1,
+            "auto_complete": true,
+            "model_datas": [
+                "translategemma-4b-it",
+                "translategemma-12b-it",
+                "translategemma-27b-it"
+            ],
+            "key_in_settings": [
+                "api_url",
+                "api_key",
+                "model",
+                "rpm_limit",
+                "temperature"
+            ]
+        },
         "google": {
             "tag": "google",
             "group": "online",

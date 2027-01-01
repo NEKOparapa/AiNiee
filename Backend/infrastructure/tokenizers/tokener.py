@@ -45,7 +45,5 @@ class Tokener:
         根据输入的消息和文本，计算tokens消耗并返回。
 
         """
-        if message1 and text1:
-            tokens1 = Tokener.num_tokens_from_messages(self,message1)
-            tokens_text1 = Tokener.num_tokens_from_str(self,text1)
-            return tokens1 + tokens_text1
+        tokens1 = Tokener.num_tokens_from_messages(self, message1) if message1 else 0
+        return tokens1 + Tokener.num_tokens_from_str(self, text1)

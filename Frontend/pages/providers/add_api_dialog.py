@@ -180,6 +180,13 @@ class AddAPIDialog(MessageBoxBase, ConfigMixin, ToastMixin, Base):
 
         layout.addWidget(self.scroll_area)
 
+        self.translation_hint = CaptionLabel(self.tra(
+            "仅翻译正文，不使用通用提示词、术语表或上文。请填写服务实际提供的模型 ID，未启用鉴权时密钥可留空。"
+        ), scroll_widget)
+        self.translation_hint.setWordWrap(True)
+        self.translation_hint.hide()
+        self.scroll_layout.addWidget(self.translation_hint)
+
         self.url_label = self._add_section_label(self.tra("接口地址"), self.scroll_layout)
         self.url_edit = LineEdit(scroll_widget)
         self.url_edit.setPlaceholderText(self.tra("请输入接口地址，例如：https://api.openai.com/v1"))
@@ -321,22 +328,14 @@ class AddAPIDialog(MessageBoxBase, ConfigMixin, ToastMixin, Base):
         layout.addWidget(group_container)
 
     def _init_platform_buttons(self, layout: QVBoxLayout):
-            """初始化平台选择按钮（采用分组卡片式设计）"""
-            local_platforms = {k: v for k, v in self.preset_platforms.items() if v.get("group") == "local"}
-            online_platforms = {k: v for k, v in self.preset_platforms.items() if v.get("group") == "online"}
-            other_platforms = {}
-            if "custom" in self.preset_platforms:
-                other_platforms["custom"] = self.preset_platforms["custom"]
-
-            # 动态拼接 Emoji 与翻译后的文本，确保多语言匹配正常
-            local_title = f"💻 {self.tra('本地模型')}"
-            online_title = f"☁️ {self.tra('官方接口')}"
-            other_title = f"⚙️ {self.tra('其他')}"
-
-            # 分区创建卡片
-            self._create_platform_group(local_title, local_platforms, layout)
-            self._create_platform_group(online_title, online_platforms, layout)
-            self._create_platform_group(other_title, other_platforms, layout)
+        for group, icon, title in (
+            ("local", "💻", "本地模型"),
+            ("translation", "🌐", "专用翻译模型"),
+            ("online", "☁️", "官方接口"),
+            ("custom", "⚙️", "其他"),
+        ):
+            platforms = {tag: p for tag, p in self.preset_platforms.items() if p.get("group") == group}
+            self._create_platform_group(f"{icon} {self.tra(title)}", platforms, layout)
 
     def _on_platform_selected(self, tag: str):
         """处理平台选择，根据配置文件填充默认数据"""
@@ -347,6 +346,7 @@ class AddAPIDialog(MessageBoxBase, ConfigMixin, ToastMixin, Base):
 
         platform = self.preset_platforms.get(tag, {})
         group = platform.get("group", "")
+        self.translation_hint.setVisible(group == "translation")
 
         model_datas = platform.get("model_datas", [])
         self.model_combo.clear()
@@ -378,7 +378,7 @@ class AddAPIDialog(MessageBoxBase, ConfigMixin, ToastMixin, Base):
             self.access_key_edit.clear()
             self.secret_key_edit.clear()
 
-        elif tag == "custom":
+        elif tag == "custom" or group == "translation":
             self.url_label.setVisible(True)
             self.url_edit.setVisible(True)
             self.url_edit.setEnabled(True)
@@ -390,7 +390,7 @@ class AddAPIDialog(MessageBoxBase, ConfigMixin, ToastMixin, Base):
             self.api_key_edit.setPlainText(platform.get("api_key", ""))
 
             self._set_bedrock_fields_visible(False)
-            self.custom_options_container.setVisible(True)
+            self.custom_options_container.setVisible(tag == "custom")
 
         elif group == "local":
             self.url_label.setVisible(True)
@@ -465,7 +465,8 @@ class AddAPIDialog(MessageBoxBase, ConfigMixin, ToastMixin, Base):
         api_url = self.url_edit.text().strip()
         api_key = self.api_key_edit.toPlainText().strip()
 
-        if not api_url and self.selected_platform_tag == "custom":
+        if not api_url and (self.selected_platform_tag == "custom"
+                            or self.preset_platforms[self.selected_platform_tag].get("group") == "translation"):
             self.warning_toast("", self.tra("请输入接口地址"))
             return None
 
