@@ -31,9 +31,9 @@ class SimpleExecutor(LogMixin):
         limiter = RequestLimiter()
         limiter.set_limit(config.rpm_limit)
 
-        def translate(text):
+        def translate(text, previous=()):
             item = CacheItem(source_text=text)
-            result = TranslatorTask.translate_one(config, limiter, source_language, context, item)
+            result = TranslatorTask.translate_one(config, limiter, source_language, context, item, previous)
             return item.translated_text if result["check_result"] else None
 
         return translate
@@ -441,7 +441,11 @@ class SimpleExecutor(LogMixin):
                         return None
                     if translate_one:
                         item = batch_items[0]
-                        dst = translate_one(item["source_text"])
+                        previous = []
+                        if config.translation_adapter.supports_context and config.pre_line_counts:
+                            previous = [CacheItem(source_text=row["source_text"]) for row in
+                                        items[max(0, batch_idx - config.pre_line_counts):batch_idx]]
+                        dst = translate_one(item["source_text"], previous)
                         return {item["text_index"]: dst} if dst else None
                     platform_config = config.get_active_platform_configuration()
                     platform_config["is_cancelled"] = context.is_cancelled

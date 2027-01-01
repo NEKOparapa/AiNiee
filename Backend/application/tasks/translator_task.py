@@ -60,11 +60,11 @@ class TranslatorTask(LogMixin, Base):
         self.affix_whitespace_storage = {}
 
     @classmethod
-    def translate_one(cls, config, limiter, source_lang, context, item):
+    def translate_one(cls, config, limiter, source_lang, context, item, previous_items=()):
         """Run all parts of a dedicated model translation before committing the item."""
         task = cls(config, limiter, source_lang, context)
         task.set_items([item])
-        task.set_previous_items([])
+        task.set_previous_items(previous_items)
         task.prepare(config.target_platform)
         return task.start()
 
@@ -185,7 +185,10 @@ class TranslatorTask(LogMixin, Base):
         def translate_part(part):
             if not part.strip():
                 return part
-            messages = self.adapter.messages(self.source_lang, self.config.target_language, part)
+            messages = self.adapter.messages(
+                self.source_lang, self.config.target_language, part,
+                config=self.config, previous=self.previous_text_list,
+            )
             estimate = Tokener.calculate_tokens(self, messages, "")
             skip, _, content, prompt_tokens, completion_tokens = self._request(messages, "", estimate)
             usage["request_count"] += 1

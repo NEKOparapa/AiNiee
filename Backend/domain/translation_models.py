@@ -3,23 +3,28 @@ import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from functools import lru_cache
+from typing import Literal
 
 import langcodes
 
 from Backend.domain.languages import map_language_name_to_code
+from Backend.domain.prompts import hy_mt3
 from Backend.domain.text.epub_markup import TOKEN_RE
 
 
 @dataclass(frozen=True)
 class TranslationAdapter:
-    build_prompt: Callable[[str, str, str], str]
+    build_prompt: Callable[..., str]
     stop: tuple[str, ...]
     max_source_bytes: int
     max_output_tokens: int
+    request_format: Literal["completions", "chat"] = "completions"
+    supports_context: bool = False
+    sampling_params: Callable[[str], dict] | None = None
 
-    def messages(self, source: str, target: str, text: str) -> list[dict]:
-        # Internal request envelope only. The completions endpoint receives the raw prompt.
-        return [{"role": "user", "content": self.build_prompt(source, target, text)}]
+    def messages(self, source: str, target: str, text: str, *, config=None, previous=()) -> list[dict]:
+        prompt = self.build_prompt(source, target, text, config=config, previous=previous)
+        return [{"role": "user", "content": prompt}]
 
     def clean_output(self, text: str) -> str:
         for marker in self.stop:
@@ -43,7 +48,7 @@ def _gemma_language(value: str) -> tuple[str, str]:
     return langcodes.Language.get(base).display_name("en"), base
 
 
-def _gemma_prompt(source: str, target: str, text: str) -> str:
+def _gemma_prompt(source: str, target: str, text: str, **_) -> str:
     """Text branch of TranslateGemma's chat_template.jinja. The tokenizer adds BOS."""
     src, src_code = _gemma_language(source)
     dst, dst_code = _gemma_language(target)
@@ -57,12 +62,15 @@ def _gemma_prompt(source: str, target: str, text: str) -> str:
     )
 
 
-# Leave room for the rendered template within 2K input tokens and for generation
-# within the 4K NPU context. UTF-8 bytes give a conservative tokenizer-independent bound.
 TRANSLATION_ADAPTERS = {
+    # Leave room for TranslateGemma's rendered template within the 2K input and 4K NPU context.
     "translategemma": TranslationAdapter(
         build_prompt=_gemma_prompt, stop=("<end_of_turn>", "<eos>"),
         max_source_bytes=1536, max_output_tokens=1800,
+    ),
+    "hy_mt3": TranslationAdapter(
+        build_prompt=hy_mt3.build_prompt, stop=(), max_source_bytes=4096, max_output_tokens=4096,
+        request_format="chat", supports_context=True, sampling_params=hy_mt3.sampling_params,
     ),
 }
 

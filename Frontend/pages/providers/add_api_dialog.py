@@ -180,9 +180,7 @@ class AddAPIDialog(MessageBoxBase, ConfigMixin, ToastMixin, Base):
 
         layout.addWidget(self.scroll_area)
 
-        self.translation_hint = CaptionLabel(self.tra(
-            "仅翻译正文，不使用通用提示词、术语表或上文。请填写服务实际提供的模型 ID，未启用鉴权时密钥可留空。"
-        ), scroll_widget)
+        self.translation_hint = CaptionLabel(scroll_widget)
         self.translation_hint.setWordWrap(True)
         self.translation_hint.hide()
         self.scroll_layout.addWidget(self.translation_hint)
@@ -346,6 +344,14 @@ class AddAPIDialog(MessageBoxBase, ConfigMixin, ToastMixin, Base):
 
         platform = self.preset_platforms.get(tag, {})
         group = platform.get("group", "")
+        if platform.get("translation_adapter") == "hy_mt3":
+            self.translation_hint.setText(self.tra(
+                "Hy-MT3 支持术语表、上文和翻译风格。请填写支持 Chat Completions 的服务地址和实际模型 ID，未启用鉴权时密钥可留空。"
+            ))
+        elif group == "translation":
+            self.translation_hint.setText(self.tra(
+                "仅翻译正文，不使用通用提示词、术语表或上文。请填写服务实际提供的模型 ID，未启用鉴权时密钥可留空。"
+            ))
         self.translation_hint.setVisible(group == "translation")
 
         model_datas = platform.get("model_datas", [])

@@ -11,7 +11,7 @@ class LocalLLMRequester(LogMixin, Base):
         pass
 
     def request_translation(self, messages, system_prompt, platform_config):
-        """Submit a rendered translation prompt without applying a second chat template."""
+        """Send a single translation, using the chat template on exactly one side."""
         adapter = platform_config["_translation_adapter"]
         if system_prompt or len(messages) != 1 or messages[0].get("role") != "user":
             raise ValueError("专用翻译接口只接受单条翻译请求")
@@ -21,21 +21,37 @@ class LocalLLMRequester(LogMixin, Base):
             })
             params = {
                 "model": platform_config["model_name"],
-                "prompt": messages[0]["content"],
                 "max_tokens": adapter.max_output_tokens,
-                "stop": list(adapter.stop),
                 "timeout": platform_config.get("request_timeout", REQUEST_TIMEOUT_SECONDS),
             }
             if platform_config.get("temperature") is not None:
                 params["temperature"] = platform_config["temperature"]
-            response = client.completions.create(**params)
+            if adapter.stop:
+                params["stop"] = list(adapter.stop)
+            if adapter.request_format == "chat":
+                options = adapter.sampling_params(params["model"]) if adapter.sampling_params else {}
+                overrides = platform_config.get("extra_body")
+                if isinstance(overrides, dict):
+                    options.update(overrides)
+                for key in ("top_p", "temperature", "max_tokens"):
+                    value = options.pop(key, None)
+                    if value is not None:
+                        params[key] = value
+                # A null override omits an extension on strict OpenAI-compatible servers.
+                params["extra_body"] = {key: value for key, value in options.items()
+                                        if value is not None and key not in ("model", "messages", "prompt", "stream")}
+                response = client.chat.completions.create(messages=messages, **params)
+                text = response.choices[0].message.content
+            else:
+                response = client.completions.create(prompt=messages[0]["content"], **params)
+                text = response.choices[0].text
             choice = response.choices[0]
             usage = getattr(response, "usage", None)
             prompt_tokens = getattr(usage, "prompt_tokens", None)
             completion_tokens = getattr(usage, "completion_tokens", None)
-            content = adapter.clean_output(choice.text or "")
-            if (not content or getattr(choice, "finish_reason", None) in ("length", "content_filter")
-                    or (completion_tokens or 0) >= adapter.max_output_tokens):
+            content = adapter.clean_output(text or "")
+            if (not content or getattr(choice, "finish_reason", None) in ("length", "content_filter", "sensitive")
+                    or (completion_tokens or 0) >= params["max_tokens"]):
                 self.error("专用翻译接口返回空译文或译文被截断")
                 return True, None, None, prompt_tokens, completion_tokens
             return False, "", content, prompt_tokens, completion_tokens

@@ -46,6 +46,8 @@
   - Online API charges depend on the provider. See the [DeepSeek setup guide (Chinese)](https://github.com/NEKOparapa/AiNiee/wiki/在线接口‐Deepseek).
   - To run **TranslateGemma** locally, add an interface under **Dedicated translation models** and select TranslateGemma. Your server must support OpenAI-compatible `/v1/completions`. [Lemonade](https://lemonade-server.ai/docs/api/openai/) defaults to `http://127.0.0.1:13305/v1`. Enter the model ID listed by your server at `/v1/models`. Leave the key blank if authentication is disabled.
   - Test the interface and bind it to translation. Use a general model for other tasks. TranslateGemma translates one entry at a time and applies pre- and post-translation replacements. It omits chat prompts, glossary hints, and previous entries. Select the source language manually for glossary translation or if automatic detection fails.
+  - To use Tencent’s [**Hy-MT3**](https://github.com/Tencent-Hunyuan/Hy-MT3), select Hy-MT3 under **Dedicated translation models**. The server must support OpenAI-compatible `/v1/chat/completions`. Enter its base URL (e.g. `http://127.0.0.1:8000/v1`), the model ID served, and an API key if required. Test the interface and bind it to translation.
+  - Hy-MT3 translates one entry at a time using matching glossary terms, previous lines from the same file, and your chosen translation style when enabled. AiNiee selects sampling defaults based on 1.8B, 7B, or 30B-A3B in the model ID. If the server rejects extra parameters, set `extra_body` to `{"top_k": null, "repetition_penalty": null}`.
   
 * **Step 2: Drag into the folder**
   > <img src="https://raw.githubusercontent.com/NEKOparapa/AiNiee/main/Example%20image/三步走/Step2.png">

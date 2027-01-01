@@ -167,6 +167,11 @@
       "繁中": "僅用於翻譯，使用模型內建的翻譯範本",
       "English": "Translation only, using each model’s own template"
     },
+    "Hy-MT3 支持术语表、上文和翻译风格。请填写支持 Chat Completions 的服务地址和实际模型 ID，未启用鉴权时密钥可留空。": {
+      "简中": "Hy-MT3 支持术语表、上文和翻译风格。请填写支持 Chat Completions 的服务地址和实际模型 ID，未启用鉴权时密钥可留空。",
+      "繁中": "Hy-MT3 支援術語表、上文和翻譯風格。請填寫支援 Chat Completions 的服務位址與實際模型 ID，未啟用驗證時金鑰可留空。",
+      "English": "Hy-MT3 supports glossaries, previous lines and translation style. Enter the Chat Completions base URL and the model ID from your server. Leave the key blank if authentication is disabled."
+    },
     "仅翻译正文，不使用通用提示词、术语表或上文。请填写服务实际提供的模型 ID，未启用鉴权时密钥可留空。": {
       "简中": "仅翻译正文，不使用通用提示词、术语表或上文。请填写服务实际提供的模型 ID，未启用鉴权时密钥可留空。",
       "繁中": "僅翻譯正文，不使用通用提示詞、術語表或上文。請填寫服務實際提供的模型 ID，未啟用驗證時金鑰可留空。",

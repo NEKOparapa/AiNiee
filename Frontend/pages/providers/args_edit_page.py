@@ -410,10 +410,9 @@ class ArgsEditPage(MessageBoxBase, ConfigMixin, LogMixin, ToastMixin, Base):
             config["platforms"][self.key]["temperature"] = value / 100
             self.save_config(config)
 
-        if self.key in preset.get("platforms"):
-            default_value = preset.get("platforms").get(self.key).get("temperature")
-        else:
-            default_value = preset.get("platforms").get("openai").get("temperature")
+        presets = preset["platforms"]
+        preset_key = config["platforms"][self.key].get("translation_adapter") or self.key
+        default_value = presets.get(preset_key, presets["openai"]).get("temperature")
 
         info_cont = self.tra("控制回复随机性，值越高输出越发散；默认值为") + f" {default_value}"
         parent.addWidget(

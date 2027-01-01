@@ -1,6 +1,7 @@
 """Translate an operation-owned intermediate model without exporting files."""
 import copy
 import time
+from collections import deque
 from concurrent.futures import FIRST_COMPLETED, CancelledError, ThreadPoolExecutor, wait
 from dataclasses import replace
 from functools import partial
@@ -161,6 +162,18 @@ def resolve_translation_config(config=None) -> TaskConfig:
         raise PipelineError("INVALID_TRANSLATION_CONFIG", str(error)) from error
 
 
+def _single_item_batches(project, previous_count):
+    """Retain preceding source lines on retries and resume, without crossing files."""
+    for file in project.files.values():
+        previous = deque(maxlen=previous_count)
+        for item in file.items:
+            if item.translation_status == TranslationStatus.UNTRANSLATED:
+                yield [item], list(previous), file.storage_path
+            if item.translation_status in (TranslationStatus.UNTRANSLATED, TranslationStatus.TRANSLATED,
+                                           TranslationStatus.POLISHED):
+                previous.append(item)
+
+
 def translate_model(model, config=None, context=None) -> dict:
     """One top-level call; batches may run concurrently within its thread pool.
 
@@ -296,16 +309,17 @@ def translate_model(model, config=None, context=None) -> dict:
                 resolved.tokens_limit = max(1, resolved.tokens_limit // 2)
             stage = "batching"
             if dedicated:
-                chunks, previous, file_paths = generate_item_chunks(active, "line", 1, 0)
+                previous_count = resolved.pre_line_counts if resolved.translation_adapter.supports_context else 0
+                batches = _single_item_batches(active, previous_count)
             else:
-                chunks, previous, file_paths = generate_item_chunks(
+                batches = zip(*generate_item_chunks(
                     active, "token" if resolved.tokens_limit_switch else "line",
                     resolved.tokens_limit if resolved.tokens_limit_switch else resolved.lines_limit,
                     resolved.pre_line_counts,
-                )
+                ))
             tasks = []
             stage = "batch_preparation"
-            for items, earlier, file_path in zip(chunks, previous, file_paths):
+            for items, earlier, file_path in batches:
                 if context.is_cancelled():
                     break
                 source_language = get_source_language_for_file(
@@ -313,7 +327,8 @@ def translate_model(model, config=None, context=None) -> dict:
                 )
                 if dedicated:
                     # Construct the text processor only when this item starts running.
-                    run = partial(TranslatorTask.translate_one, resolved, limiter, source_language, context, items[0])
+                    run = partial(TranslatorTask.translate_one, resolved, limiter, source_language, context,
+                                  items[0], earlier)
                     tasks.append((run, items, file_path))
                     continue
                 task = TranslatorTask(resolved, limiter, source_language, context=context)

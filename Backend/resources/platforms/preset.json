@@ -78,6 +78,35 @@
                 "temperature"
             ]
         },
+        "hy_mt3": {
+            "tag": "hy_mt3",
+            "group": "translation",
+            "translation_adapter": "hy_mt3",
+            "name": "Hy-MT3",
+            "api_url": "http://127.0.0.1:8000/v1",
+            "api_key": "",
+            "api_format": "OpenAI",
+            "icon": "LocalLLM",
+            "user_thread_counts": 1,
+            "rpm_limit": 2000,
+            "model": "tencent/Hy-MT3-7B",
+            "temperature": 0.7,
+            "auto_complete": true,
+            "extra_body": {},
+            "model_datas": [
+                "tencent/Hy-MT3-1.8B",
+                "tencent/Hy-MT3-7B",
+                "tencent/Hy-MT3-30B-A3B"
+            ],
+            "key_in_settings": [
+                "api_url",
+                "api_key",
+                "model",
+                "rpm_limit",
+                "temperature",
+                "extra_body"
+            ]
+        },
         "google": {
             "tag": "google",
             "group": "online",

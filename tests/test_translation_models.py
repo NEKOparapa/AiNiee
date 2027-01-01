@@ -22,8 +22,8 @@ from Backend.infrastructure.tokenizers.tokener import Tokener
 class TranslationModelsTest(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.dict(os.environ, {"TIKTOKEN_CACHE_DIR": str(bundled_tiktoken_cache_dir())}))
-        presets = json.loads(platform_preset_path().read_text(encoding="utf-8"))["platforms"]
-        self.provider = dict(presets["translategemma"], tag="translategemma_123456", model="my-npu",
+        self.presets = json.loads(platform_preset_path().read_text(encoding="utf-8"))["platforms"]
+        self.provider = dict(self.presets["translategemma"], tag="translategemma_123456", model="my-npu",
                              api_url="http://test.invalid:13305", rpm_limit=60000)
         self.config = {
             "platforms": {self.provider["tag"]: self.provider},
@@ -44,9 +44,16 @@ class TranslationModelsTest(unittest.TestCase):
         reply = self.replies.pop(0)
         if callable(reply):
             reply = reply()
-        choice = reply if isinstance(reply, dict) else {"text": reply, "finish_reason": "stop"}
+        chat = request.url.path.endswith("/chat/completions")
+        if isinstance(reply, dict):
+            choice = reply
+        elif chat:
+            choice = {"message": {"role": "assistant", "content": reply}, "finish_reason": "stop"}
+        else:
+            choice = {"text": reply, "finish_reason": "stop"}
         return httpx.Response(200, json={
-            "id": "cmpl-1", "object": "text_completion", "created": 1, "model": "my-npu",
+            "id": "cmpl-1", "object": "chat.completion" if chat else "text_completion",
+            "created": 1, "model": self.provider["model"],
             "choices": [{"index": 0, **choice}],
             "usage": {"prompt_tokens": 80, "completion_tokens": 8, "total_tokens": 88},
         })
@@ -55,6 +62,126 @@ class TranslationModelsTest(unittest.TestCase):
         items = [{"text_index": i, "source_text": text} for i, text in enumerate(texts)]
         project = {"files": {"story.txt": {"items": items, "language_stats": [["ja", 2, 1.0]]}}}
         return translate_model(project, TaskConfig.from_snapshot(self.config), context=context)
+
+    def use_hy_mt3(self):
+        self.provider = dict(self.presets["hy_mt3"], tag="hy_mt3_123456",
+                             api_url="http://test.invalid:8000/v1", rpm_limit=60000)
+        self.config.update(platforms={self.provider["tag"]: self.provider},
+                           api_settings={"active": self.provider["tag"]})
+
+    def test_hy_mt3_probe_and_sampling_by_size(self):
+        self.use_hy_mt3()
+        self.assertEqual(self.provider["model_datas"], [
+            "tencent/Hy-MT3-1.8B", "tencent/Hy-MT3-7B", "tencent/Hy-MT3-30B-A3B",
+        ])
+        for model in self.provider["model_datas"]:
+            self.provider["model"] = model
+            self.replies = ["早上好。"]
+            payload = ApiTestRequest.model_validate(self.provider).model_dump()
+            self.assertEqual(len(SimpleExecutor().api_test(payload)["success"]), 1)
+            url, body = self.requests[-1]
+            self.assertEqual(url, "http://test.invalid:8000/v1/chat/completions")
+            self.assertEqual([m["role"] for m in body["messages"]], ["user"])
+            self.assertIn("简体中文", body["messages"][0]["content"])
+            self.assertTrue(body["messages"][0]["content"].endswith("Good morning."))
+            self.assertNotIn("prompt", body)
+            self.assertNotIn("stop", body)
+            self.assertEqual((body["model"], body["temperature"], body["max_tokens"]), (model, 0.7, 4096))
+            self.assertEqual((body["top_p"], body["top_k"], body["repetition_penalty"]),
+                             (1.0, -1, 1.0) if "30B" in model else (0.6, 20, 1.05))
+
+    def test_hy_mt3_terms_style_and_context_survive_retry(self):
+        self.use_hy_mt3()
+        self.config.update(
+            round_limit=2, pre_line_counts=1, writing_style_switch=True, writing_style_content="简洁自然",
+            prompt_dictionary_tables=[{"rows": [{"src": "レナ", "dst": "蕾娜"}, {"src": "犬", "dst": "小狗"}]},
+                                      {"enabled": False, "rows": [{"src": "レナ", "dst": "禁用译名"}]}],
+        )
+        self.replies = ["早安。", "缺少链接", "蕾娜⟦EPUB_0001⟧"]
+        result = self.translate("おはよう。", "レナ⟦EPUB_0001⟧")
+        self.assertEqual(result["status"], "success", result["report"])
+        self.assertEqual(result["report"]["usage"]["requests"], 3)
+        first, second, retry = [body["messages"][0]["content"] for _, body in self.requests]
+        self.assertEqual(second, retry)
+        self.assertNotIn("蕾娜", first)
+        for expected in ("レナ 翻译成 蕾娜", "简洁自然", "おはよう。", "占位符"):
+            self.assertIn(expected, second)
+        for unwanted in ("<textarea>", "小狗", "禁用译名", "早安。"):
+            self.assertNotIn(unwanted, second)
+        self.assertTrue(second.endswith("レナ⟦EPUB_0001⟧"))
+        self.assertEqual(next(i for i in result["model"].items_iter() if i.text_index == 1).translated_text,
+                         "蕾娜⟦EPUB_0001⟧")
+
+    def test_hy_mt3_auto_source_custom_alias_and_file_boundaries(self):
+        self.use_hy_mt3()
+        self.config.update(source_language="auto", target_language="french", pre_line_counts=4,
+                           writing_style_switch=False, writing_style_content="UNUSED")
+        self.provider.update(model="custom-alias", temperature=0.2, extra_body={"top_p": 0.9})
+        self.replies = ["Bonjour", "Bonsoir"]
+        project = {"files": {f"{i}.txt": {"items": [{"text_index": i, "source_text": src}]}
+                             for i, src in enumerate(("Good morning", "Good evening"))}}
+        result = translate_model(project, TaskConfig.from_snapshot(self.config))
+        self.assertEqual(result["status"], "success", result["report"])
+        body = self.requests[1][1]
+        prompt = body["messages"][0]["content"]
+        self.assertIn("French", prompt)
+        self.assertNotIn("Good morning", prompt)
+        self.assertNotIn("UNUSED", prompt)
+        self.assertNotIn("top_k", body)
+        self.assertEqual((body["model"], body["temperature"], body["top_p"]), ("custom-alias", 0.2, 0.9))
+
+    def test_hy_mt3_resumes_with_context_and_prefers_explicit_terms(self):
+        self.use_hy_mt3()
+        self.config.update(source_language="english", target_language="french", pre_line_counts=1,
+                           prompt_dictionary_tables=[{"rows": [{"src": "Earth", "dst": "Terre"}]}])
+        project = {
+            "files": {"story.txt": {"items": [
+                {"text_index": 0, "source_text": "Welcome", "translated_text": "Bienvenue", "translation_status": 1},
+                {"text_index": 1, "source_text": "Leo visits Earth."},
+            ]}},
+            "extra": {"analysis_v1": {
+                "terms": [{"source": "Earth", "recommended_translation": "Monde"}],
+                "characters": [{"source": "Leo", "recommended_translation": "Léo"}],
+            }},
+        }
+        self.replies = ["Léo visite la Terre."]
+        result = translate_model(project, TaskConfig.from_snapshot(self.config))
+        self.assertEqual(result["status"], "success", result["report"])
+        self.assertEqual(len(self.requests), 1)
+        prompt = self.requests[0][1]["messages"][0]["content"]
+        self.assertIn("Earth translates to Terre", prompt)
+        self.assertIn("Leo translates to Léo", prompt)
+        self.assertNotIn("Monde", prompt)
+        self.assertIn("[Background Information]\nWelcome", prompt)
+        self.assertTrue(prompt.endswith("[Source Text]\n\nLeo visits Earth."))
+
+    def test_hy_mt3_table_and_glossary_allow_automatic_source(self):
+        self.use_hy_mt3()
+        self.config.update(source_language="auto", target_language="chinese_traditional", pre_line_counts=1)
+        self.provider.update(model="Hy-MT3-30B-A3B-Q4_K_M", extra_body={"top_k": None})
+        self.replies = ["飛機", "機場", "車站"]
+        with config_snapshot(self.config):
+            result = SimpleExecutor().process_table_translation({
+                "file_path": "story.txt", "items_to_translate": [
+                    {"text_index": 5, "source_text": "plane"}, {"text_index": 6, "source_text": "airport"},
+                ],
+            })
+            self.assertEqual(result["updated_items"], {5: "飛機", 6: "機場"})
+            result = SimpleExecutor().glossary_translation({"prompt_dictionary_data": [{"src": "station"}]})
+            self.assertEqual(result["updated_data"][0]["dst"], "車站")
+        self.assertIn("plane", self.requests[1][1]["messages"][0]["content"])
+        for _, body in self.requests:
+            self.assertIn("繁体中文", body["messages"][0]["content"])
+            self.assertNotIn("top_k", body)
+            self.assertEqual(body["top_p"], 1.0)
+
+    def test_hy_mt3_does_not_save_incomplete_chat_output(self):
+        self.use_hy_mt3()
+        for reason in ("length", "sensitive", "content_filter"):
+            self.replies = [{"message": {"role": "assistant", "content": "未完成"}, "finish_reason": reason}]
+            result = self.translate("おはよう。")
+            self.assertEqual(result["status"], "failed")
+            self.assertFalse(next(result["model"].items_iter()).translated_text)
 
     def test_adapter_is_selected_by_preset_not_model_name(self):
         self.assertIsNone(translation_adapter_for({"group": "local", "model": "translategemma"}))
