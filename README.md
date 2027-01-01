@@ -41,6 +41,7 @@
 * [**AiNiee-Next**](https://github.com/ShadowLoveElysia/AiNiee-Next)（作者：ShadowLoveElysia） - 基于大语言模型的批量翻译工具，支持小说、电子书、文档、字幕、游戏文本以及实时音视频字幕的处理。
 * [**ainiee-translate-skill**](https://github.com/xuanji86/ainiee-translate-skill)（作者：xuanji86） - Agent 原生的长篇翻译管线 —— 让编码 agent 本身当翻译引擎，端到端译完一本书。
 * [**ReaDreamAI**](https://github.com/NEKOparapa/ReaDreamAI)（作者：NEKOparapa） - 阅你所想，绘你所梦，从一个想法到一本完整的精彩小说。ReaDreamAI为你包办写作、插图与视频。
+* [**OmniGet**](https://github.com/tonhowtf/omniget)（作者：tonhowtf） - 免费开源的桌面下载器，支持 Windows、macOS 和 Linux，可以把网页上的视频、音频和字幕保存到本地，并内置 MCP 服务。
 
 ---
 
