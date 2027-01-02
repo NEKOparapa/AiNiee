@@ -6,6 +6,7 @@ from Backend.infrastructure.llm.llm_client_factory import LLMClientFactory
 
 import copy
 import json
+from urllib.parse import urlsplit
 from openai.types.chat import ChatCompletion
 
 
@@ -67,8 +68,19 @@ class OpenaiRequester(LogMixin, Base):
 
         params = copy.deepcopy(base_params)
 
-        target_platform = str(platform_config.get("target_platform") or "").lower()
-        api_url = str(platform_config.get("api_url") or "").lower()
+        target_platform = str(
+            platform_config.get("target_platform") or platform_config.get("tag") or ""
+        ).lower()
+        api_url = str(platform_config.get("api_url") or "").strip().lower()
+        try:
+            parsed_api_url = (
+                urlsplit(api_url if "://" in api_url else f"https://{api_url}")
+                if api_url
+                else None
+            )
+            api_host = (parsed_api_url.hostname or "").lower() if parsed_api_url else ""
+        except ValueError:
+            api_host = ""
         model_name = str(platform_config.get("model_name") or params.get("model") or "")
         model_name_lower = model_name.lower()
         think_depth = platform_config.get("think_depth") or "medium"
@@ -88,6 +100,11 @@ class OpenaiRequester(LogMixin, Base):
             or "bailian" in api_url
             or ("aliyuncs.com" in api_url and "compatible-mode" in api_url)
         )
+        is_bf16 = (
+            target_platform == "bf16"
+            or target_platform.startswith("bf16_")
+            or api_host == "api.bf16.ai"
+        )
 
         # Grok 4.6 的推理无法关闭，始终按界面强度发送 reasoning_effort。
         if is_xai:
@@ -105,6 +122,9 @@ class OpenaiRequester(LogMixin, Base):
                 extra_body["thinking"] = {"type": "disabled"}
             elif is_dashscope and model_name_lower.startswith("qwen3"):
                 extra_body["enable_thinking"] = False
+            elif is_bf16:
+                extra_body.pop("reasoning_effort", None)
+                params["reasoning_effort"] = "none"
             return params
 
         # 如果是OpenAI 平台----
@@ -147,6 +167,13 @@ class OpenaiRequester(LogMixin, Base):
                 thinking_budget = None
             if thinking_budget is not None and thinking_budget >= 0:
                 extra_body["thinking_budget"] = thinking_budget
+            return params
+
+        # 如果是 bf16.ai 平台----
+        if is_bf16:
+            extra_body.pop("reasoning_effort", None)
+            valid_efforts = {"low", "medium", "high", "xhigh", "max"}
+            params["reasoning_effort"] = think_depth if think_depth in valid_efforts else "medium"
             return params
 
         # 如果是其他平台----
